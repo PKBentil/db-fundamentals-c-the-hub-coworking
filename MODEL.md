@@ -1,0 +1,253 @@
+# The Hub Coworking: Data Model
+
+This document holds the data model for The Hub Coworking: what the business needs, the conceptual
+and logical ERDs, and the ambiguity log. It was written **before** any schema, after loading the
+CSV exports as-is and querying them (see `exploration/`). The design rationale will be added at the
+end once the schema is built.
+
+---
+
+## 1. What the business needs from the data
+
+| Need (from the brief and the data) | Stated or implied? | Where the model meets it |
+|---|---|---|
+| A room or desk can never be booked twice for the same hour | Stated | `booking` holds a time range per resource; the schema will reject overlapping ranges for the same resource |
+| How well each room is used, including rooms nobody booked | Stated | `resource` is a master list independent of bookings |
+| Revenue per member | Stated | `invoice` belongs to a member and a billing month |
+| Members barely using what they pay for, including members who never book | Stated | `member` exists independently of bookings; plan defines included room hours |
+| Reconstruct any invoice, including the plan held when it was raised | Stated | `invoice` points to the exact `membership` (plan period) and `plan_price` it was raised under |
+| Which plan a member was on, on any date | Stated | `membership` keeps one row per period on a plan; nothing is overwritten |
+| Who changed a booking or a price, and when | Stated | `audit_log` records every change to bookings, prices, memberships and invoices, with the staff user and time |
+| Prices change over time without rewriting old invoices | Implied | `plan_price` is a dated history; a new price is a new row |
+| One person is one member, whatever case their email is typed in | Implied (data) | Surrogate `member_id`; email unique case-insensitively |
+| Virtual-office plans with no desk | Coming change | Plans have a category and a set of features; adding one is data, not a schema change |
+| Free-form notes about members and companies | Stated, placement open | `member_note` entity; where it should live is argued in the design rationale |
+
+## 2. What the raw data showed
+
+Full findings and queries are in `exploration/FINDING.md` and `exploration/01_explore.sql`. In short:
+
+1. Room A is double-booked at 2025-02-20 11:00 (bookings 44 and 45).
+2. Linda appears as `linda@owusuco.com` and `LINDA@owusuco.com`, one row with no company.
+3. Member details are copied onto every booking row (up to 11 copies).
+4. `current_plan` is always today's plan, so plan history is lost; the only history is a two-row hand-typed log.
+5. Efua is invoiced every month but has no bookings and no known name or company.
+6. Invoices don't say which plan they were raised under; it can only be guessed from the amount.
+7. There is no master list of rooms and desks.
+8. "Freelance" is stored as a company name.
+9. Notes mix real data (a billing instruction) with free text (preferences).
+
+---
+
+## 3. Conceptual ERD
+
+Entities and how they relate, without attributes.
+
+```mermaid
+erDiagram
+    COMPANY       |o--o{ MEMBER        : "employs"
+    MEMBER        ||--o{ MEMBERSHIP    : "holds over time"
+    PLAN          ||--o{ MEMBERSHIP    : "is held as"
+    PLAN          ||--|{ PLAN_PRICE    : "is priced by (over time)"
+    PLAN          }o--o{ FEATURE       : "includes"
+    MEMBER        ||--o{ BOOKING       : "makes"
+    RESOURCE      ||--o{ BOOKING       : "is reserved by"
+    MEMBERSHIP    ||--o{ INVOICE       : "is billed by"
+    PLAN_PRICE    ||--o{ INVOICE       : "sets the fee of"
+    MEMBER        ||--o{ MEMBER_NOTE   : "is described by"
+    STAFF_USER    ||--o{ AUDIT_LOG     : "is recorded making"
+```
+
+| Entity | What it is |
+|---|---|
+| Company | An organisation members belong to. Optional: freelancers have none. |
+| Member | A person who holds a membership and books space. |
+| Plan | A membership product (FLEX, RESIDENT, STUDIO, and later VIRTUAL OFFICE). |
+| Plan price | What a plan costs during a period. Prices change; old ones are kept. |
+| Feature | Something a plan includes: desk access, room booking, business address, mail handling. |
+| Membership | A member being on a plan from one date to another. This is the plan history. |
+| Resource | A bookable room or desk. |
+| Booking | A member reserving a resource for a whole-hour time range. |
+| Invoice | A monthly bill, tied to the membership and price it was raised under. |
+| Member note | Free-form information about a member or their company. |
+| Staff user | A person working at The Hub who makes changes. |
+| Audit log | A permanent record of each change: what, old and new values, who, when. |
+
+---
+
+## 4. Logical ERD
+
+Tables, attributes, keys and the relationships between them. Types are logical; the physical schema
+picks exact PostgreSQL types (for example `numeric(10,2)` for money, `tsrange` for booking periods).
+
+```mermaid
+erDiagram
+    COMPANY {
+        bigint company_id PK
+        text   name UK
+    }
+    MEMBER {
+        bigint  member_id PK
+        text    full_name
+        text    email UK "unique, case-insensitive"
+        bigint  company_id FK "nullable: freelancers"
+        boolean invoice_to_company
+        date    joined_on
+    }
+    PLAN {
+        bigint  plan_id PK
+        text    code UK "FLEX, RESIDENT, STUDIO, VIRTUAL"
+        text    name
+        text    category "PHYSICAL or VIRTUAL"
+        int     included_room_hours ">= 0"
+    }
+    PLAN_PRICE {
+        bigint  plan_price_id PK
+        bigint  plan_id FK
+        numeric monthly_fee "> 0"
+        numeric extra_room_hour_fee ">= 0"
+        date    valid_from
+        date    valid_to "null = current; no overlaps per plan"
+    }
+    FEATURE {
+        bigint feature_id PK
+        text   code UK "DESK_ACCESS, ROOM_BOOKING, BUSINESS_ADDRESS, MAIL_HANDLING"
+        text   description
+    }
+    PLAN_FEATURE {
+        bigint plan_id PK, FK
+        bigint feature_id PK, FK
+    }
+    MEMBERSHIP {
+        bigint membership_id PK
+        bigint member_id FK
+        bigint plan_id FK
+        date   valid_from
+        date   valid_to "null = current; no overlaps per member"
+    }
+    RESOURCE {
+        bigint  resource_id PK
+        text    name UK
+        text    resource_type "ROOM or DESK"
+        int     capacity "nullable"
+        boolean is_active
+    }
+    BOOKING {
+        bigint    booking_id PK
+        bigint    member_id FK
+        bigint    resource_id FK
+        tsrange   period "whole hours, weekdays 09-17; no overlaps per resource unless cancelled"
+        text      status "CONFIRMED or CANCELLED"
+        timestamp created_at
+    }
+    INVOICE {
+        bigint  invoice_id PK
+        text    invoice_no UK
+        bigint  member_id FK "with membership_id: composite FK to membership"
+        bigint  membership_id FK "plan held when raised"
+        bigint  plan_price_id FK "price applied"
+        date    billing_month "first day of month; unique per member"
+        date    issued_on
+        numeric amount "> 0"
+        text    status "ISSUED, PAID or VOID"
+    }
+    MEMBER_NOTE {
+        bigint    note_id PK
+        bigint    member_id FK
+        text      body
+        jsonb     attributes "optional structured extras"
+        timestamp created_at
+        text      created_by
+    }
+    STAFF_USER {
+        bigint staff_id PK
+        text   username UK
+        text   full_name
+        text   role
+    }
+    AUDIT_LOG {
+        bigint    audit_id PK
+        text      table_name
+        text      row_key
+        text      action "INSERT, UPDATE or DELETE"
+        jsonb     old_row
+        jsonb     new_row
+        text      changed_by "staff username"
+        timestamp changed_at
+    }
+
+    COMPANY    |o--o{ MEMBER       : "company_id"
+    MEMBER     ||--o{ MEMBERSHIP   : "member_id"
+    PLAN       ||--o{ MEMBERSHIP   : "plan_id"
+    PLAN       ||--|{ PLAN_PRICE   : "plan_id"
+    PLAN       ||--o{ PLAN_FEATURE : "plan_id"
+    FEATURE    ||--o{ PLAN_FEATURE : "feature_id"
+    MEMBER     ||--o{ BOOKING      : "member_id"
+    RESOURCE   ||--o{ BOOKING      : "resource_id"
+    MEMBER     ||--o{ INVOICE      : "member_id"
+    MEMBERSHIP ||--o{ INVOICE      : "membership_id"
+    PLAN_PRICE ||--o{ INVOICE      : "plan_price_id"
+    MEMBER     ||--o{ MEMBER_NOTE  : "member_id"
+    STAFF_USER ||--o{ AUDIT_LOG    : "changed_by (no FK)"
+```
+
+### Rules the schema will enforce
+
+| Rule | How |
+|---|---|
+| A resource can't be booked twice for overlapping hours | Exclusion constraint on `booking (resource_id, period)` ignoring cancelled bookings |
+| Bookings are whole hours, on weekdays, between 09:00 and 17:00 | `CHECK` constraints on `period` |
+| A member is on at most one plan at any moment | Exclusion constraint on `membership (member_id, valid_from..valid_to)` |
+| A plan has at most one price at any moment | Exclusion constraint on `plan_price (plan_id, valid_from..valid_to)` |
+| One email is one member, whatever the case | Unique index on `lower(email)` |
+| An invoice's membership belongs to the invoiced member | Composite FK `invoice (membership_id, member_id)` → `membership (membership_id, member_id)` |
+| One invoice per member per month | `UNIQUE (member_id, billing_month)` |
+| Money is positive; statuses and types come from a fixed list | `CHECK` constraints |
+
+### Referential actions (draft; each is a business decision)
+
+| Relationship | On delete of parent | Business reason |
+|---|---|---|
+| member → booking, membership, invoice | `RESTRICT` | Financial and usage history must survive; a member who leaves keeps their records (their last membership is closed, not deleted) |
+| plan → membership, plan_price | `RESTRICT` | A plan that was ever sold explains past invoices; retire it, don't delete it |
+| resource → booking | `RESTRICT` | Past bookings must stay explainable; a closed room is marked `is_active = false` |
+| membership, plan_price → invoice | `RESTRICT` | An invoice must always be reconstructable |
+| company → member | `SET NULL` | If a company record is removed, its people remain members |
+| member → member_note | `CASCADE` | Notes have no meaning without the member; they are not financial records |
+| plan / feature → plan_feature | `CASCADE` | The link row only describes the plan |
+| All `ON UPDATE` | `NO ACTION` | Surrogate keys never change |
+
+---
+
+## 5. Ambiguity log
+
+| # | What the brief or data left unclear | Decision | Why |
+|---|---|---|---|
+| 1 | Room A is double-booked at 2025-02-20 11:00 (booking 44 Nii, 45 Zainab). Which one stands? | Keep 44 as CONFIRMED; load 45 as CANCELLED. | 44 has the lower id, so it was entered first: first come, first served. Loading 45 as cancelled keeps the evidence for the dispute instead of deleting it, and cancelled bookings don't block the slot. |
+| 2 | Does the no-double-booking rule cover desks too? | Yes: rooms and desks. | `BUSINESS_QUESTIONS.md` says "a room or desk can never be booked twice". |
+| 3 | Is `LINDA@owusuco.com` a different member from `linda@owusuco.com`? | Same member. Email is stored once and unique case-insensitively. | Email addresses are case-insensitive in practice; same name and plan; the uppercase row is a data-entry slip. |
+| 4 | Efua appears only on invoices: no name, no company. | Load her as a member with name "Efua" (taken from her email) and no company, to be completed by staff. | She is a paying member and must appear in usage and revenue answers. Inventing a surname would be worse than an incomplete record. |
+| 5 | Which plan was each member on before the change log starts, and since when? | Each member's first plan is the one their January invoice fee matches, starting 2025-01-01. | The earliest data is January 2025. The two logged changes (Bright 2025-01-15, Zainab 2025-02-01) close that first period and open the next. |
+| 6 | When is an invoice "raised", and which plan does it use? | An invoice is raised on the last day of its billing month and charges the full fee of the plan held on that day. No pro-rating. | This is the only rule consistent with the data: Bright moved to STUDIO on 15 Jan and was charged 2000 for January; Zainab moved to FLEX on 1 Feb and was charged 900 (RESIDENT) for January. |
+| 7 | How do bookings longer than an hour work? | A booking is a time range of whole hours. The sample data is all one-hour bookings. | A range lets the database detect overlaps of any length, not only identical start times. |
+| 8 | Do desk hours count towards "included room hours"? | No: only ROOM bookings count. | The plan column is named `included_room_hours` and the extra charge is per room hour. Desk use is part of the membership. |
+| 9 | Which rooms and desks exist? Do any exist that were never booked? | Room A, Room B, Desk 1, Desk 2, Desk 3. Capacity unknown (nullable). | Only these appear in any data; inventing rooms would distort utilisation. New ones are added as rows. |
+| 10 | When is a room "available"? | Weekdays 09:00 to 17:00, ignoring public holidays. February 2025 = 20 weekdays x 8 h = 160 h per room. | Stated in `BUSINESS_QUESTIONS.md`. No public holidays in Ghana fall in February 2025. |
+| 11 | Can bookings fall outside opening hours? | No; the schema rejects them. | All existing data respects opening hours, and utilisation is measured against those hours. |
+| 12 | Do cancelled bookings free the slot? | Yes. They stay in the table with status CANCELLED. | Disputes need the history; the slot must still be bookable by someone else. |
+| 13 | Who is "Manager" in the change log, and who counts as "who changed it"? | Changes are recorded against a named staff user. The two historic changes are attributed to a staff user `manager`. | The brief asks for who and when. A role name is not a person, but it is all the old data has. |
+| 14 | Which changes need an audit trail? | Bookings, plan prices, memberships and invoices. | The brief names bookings and prices; memberships and invoices are what a dispute reconstructs. |
+| 15 | When a plan price changes, do existing members keep the old price? | No grandfathering: a new price applies to every member on that plan from its `valid_from`. Old invoices keep the price they used. | Simplest rule consistent with the data (one price per plan). If The Hub wants grandfathering later, membership can carry its own price reference. |
+| 16 | Is "Freelance" a company? | No. Freelancers have no company (`company_id` is null). | Treating "Freelance" as one company would group unrelated people as colleagues. |
+| 17 | Notes contain a billing instruction ("Invoice to the company, attention accounts"). | Pull it into `member.invoice_to_company`. Other notes stay as free text. | Anything the business acts on systematically belongs in a column; preferences don't. |
+| 18 | Do the free-form notes belong in this database or a document store? | Modelled as `member_note` (with an optional `jsonb` field) for now. Final call in the design rationale. | The brief asks for a reasoned recommendation; the model keeps either option open. |
+| 19 | How does the virtual-office membership fit? | A plan with category VIRTUAL, 0 included room hours, and the features BUSINESS_ADDRESS and MAIL_HANDLING but not DESK_ACCESS. It can book rooms at the extra-hour rate. | The change becomes new rows in `plan`, `plan_price` and `plan_feature`, with no schema rebuild. |
+| 20 | What are the invoice statuses? | ISSUED, PAID, VOID. Wrong invoices are voided and reissued, never edited or deleted. | Data has ISSUED and PAID; VOID keeps the audit trail intact. |
+| 21 | Currency. | All amounts are Ghana cedis (GHS), stored with 2 decimal places. | The export uses `amount_ghs` throughout. |
+| 22 | "Today" and "last month". | Today is 2025-02-28; last month is February 2025. | Stated in `BUSINESS_QUESTIONS.md`. |
+
+---
+
+## 6. Design rationale
+
+*To be completed once the schema, queries and data-access layer are built.*
