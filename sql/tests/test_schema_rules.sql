@@ -1,6 +1,7 @@
 -- =====================================================================
 -- Proves the schema's rules hold: each test tries something the business
 -- says must (or must not) happen and checks the database's answer.
+-- Run it after sql/02_seed.sql: the last test uses the real double-booking.
 -- Runs inside a transaction and ROLLS BACK, so it leaves no data behind.
 --   Get-Content sql\tests\test_schema_rules.sql | docker exec -i labdb psql -U postgres -d hub -q
 -- Every line of output should start with PASS.
@@ -36,7 +37,8 @@ END $$;
 -- Fixtures (test-only data)
 -- ---------------------------------------------------------------------
 INSERT INTO feature (code, description) VALUES
-    ('DESK_ACCESS', 'desk'), ('ROOM_BOOKING', 'rooms'), ('MAIL_HANDLING', 'mail');
+    ('DESK_ACCESS', 'desk'), ('ROOM_BOOKING', 'rooms'), ('MAIL_HANDLING', 'mail')
+ON CONFLICT (code) DO NOTHING;   -- already there if the seed has run
 INSERT INTO plan (code, name, category, included_room_hours) VALUES
     ('T_PHYS', 'Test physical', 'PHYSICAL', 4),
     ('T_VIRT', 'Test virtual',  'VIRTUAL',  0);
@@ -45,7 +47,7 @@ SELECT p.plan_id, f.feature_id FROM plan p, feature f
 WHERE (p.code = 'T_PHYS' AND f.code IN ('DESK_ACCESS', 'ROOM_BOOKING'))
    OR (p.code = 'T_VIRT' AND f.code IN ('ROOM_BOOKING', 'MAIL_HANDLING'));
 INSERT INTO plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
-SELECT plan_id, 300, 60, DATE '2025-01-01' FROM plan;
+SELECT plan_id, 300, 60, DATE '2025-01-01' FROM plan WHERE code LIKE 'T\_%';
 INSERT INTO member (full_name, email) VALUES
     ('Ada Phys', 'ada@test.com'), ('Ben Virt', 'ben@test.com'), ('Cy Nobody', 'cy@test.com');
 INSERT INTO membership (member_id, plan_id, valid_from)
@@ -134,6 +136,10 @@ SELECT pg_temp.expect_error('invoice using another member''s membership is refus
      FROM hub.membership ms JOIN hub.plan_price pp USING (plan_id) WHERE ms.member_id = pg_temp.m('ada@test.com')$q$, '23503')
 UNION ALL
 SELECT pg_temp.expect_error('deleting a price an invoice used is refused',
-  $q$DELETE FROM hub.plan_price WHERE plan_price_id IN (SELECT plan_price_id FROM hub.invoice)$q$, '23503');
+  $q$DELETE FROM hub.plan_price WHERE plan_price_id IN (SELECT plan_price_id FROM hub.invoice)$q$, '23503')
+UNION ALL
+-- On the real data: the export's double-booking can't be confirmed.
+SELECT pg_temp.expect_error('seeded data: re-confirming booking 45 (the Room A double-booking) is refused',
+  $q$UPDATE hub.booking SET status = 'CONFIRMED' WHERE booking_id = 45 AND EXISTS (SELECT 1 FROM hub.booking WHERE booking_id = 44)$q$, '23P01');
 
 ROLLBACK;

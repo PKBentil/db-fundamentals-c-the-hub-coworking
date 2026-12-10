@@ -242,7 +242,7 @@ CREATE INDEX ix_audit_log_row ON audit_log (table_name, row_key);
 -- resource type: DESK needs DESK_ACCESS, ROOM needs ROOM_BOOKING.
 -- This is what stops a virtual-office member booking a desk.
 CREATE FUNCTION trg_booking_entitlement() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = hub, public AS $$
 DECLARE
     v_type   text;
     v_needed text;
@@ -279,7 +279,7 @@ CREATE TRIGGER booking_entitlement
 -- plan and was valid on the issue date. This is what makes an invoice
 -- reconstructable and trustworthy in a dispute.
 CREATE FUNCTION trg_invoice_consistency() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = hub, public AS $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1
