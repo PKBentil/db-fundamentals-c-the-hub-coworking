@@ -203,6 +203,10 @@ erDiagram
 | An invoice's membership belongs to the invoiced member | Composite FK `invoice (membership_id, member_id)` → `membership (membership_id, member_id)` |
 | One invoice per member per month | `UNIQUE (member_id, billing_month)` |
 | Money is positive; statuses and types come from a fixed list | `CHECK` constraints |
+| A booking needs a membership that day whose plan includes that type of resource | Trigger on `booking` |
+| An invoice's plan and price are the ones that applied on its issue date | Trigger on `invoice` |
+| Past prices and plan periods can't be rewritten, only ended, and not before an invoice raised under them | Trigger on `plan_price` and `membership` |
+| Every change to a booking, price, membership or invoice records who and when; entries can't be edited or deleted | Audit triggers, append-only `audit_log` |
 
 ### Referential actions (draft; each is a business decision)
 
@@ -227,7 +231,7 @@ erDiagram
 | 2 | Does the no-double-booking rule cover desks too? | Yes: rooms and desks. | `BUSINESS_QUESTIONS.md` says "a room or desk can never be booked twice". |
 | 3 | Is `LINDA@owusuco.com` a different member from `linda@owusuco.com`? | Same member. Email is stored once and unique case-insensitively. | Email addresses are case-insensitive in practice; same name and plan; the uppercase row is a data-entry slip. |
 | 4 | Efua appears only on invoices: no name, no company. | Load her as a member with name "Efua" (taken from her email) and no company, to be completed by staff. | She is a paying member and must appear in usage and revenue answers. Inventing a surname would be worse than an incomplete record. |
-| 5 | Which plan was each member on before the change log starts, and since when? | Each member's first plan is the one their January invoice fee matches, starting 2025-01-01. | The earliest data is January 2025. The two logged changes (Bright 2025-01-15, Zainab 2025-02-01) close that first period and open the next. |
+| 5 | Which plan was each member on before the change log starts, and since when? | Every membership history starts 2025-01-01. For a member in the change log, the first plan is the `old_plan` of their earliest change; for everyone else it is the plan their January invoice fee matches. *(Revised while writing the seed: the first draft used the January invoice for everyone, which is wrong for Bright, whose January invoice was raised after his change.)* | The earliest data is January 2025. The change log is the only record of earlier plans; for members who never changed, their January invoice and their current plan agree, which the seed script checks. |
 | 6 | When is an invoice "raised", and which plan does it use? | An invoice is raised on the last day of its billing month and charges the full fee of the plan held on that day. No pro-rating. | This is the only rule consistent with the data: Bright moved to STUDIO on 15 Jan and was charged 2000 for January; Zainab moved to FLEX on 1 Feb and was charged 900 (RESIDENT) for January. |
 | 7 | How do bookings longer than an hour work? | A booking is a time range of whole hours. The sample data is all one-hour bookings. | A range lets the database detect overlaps of any length, not only identical start times. |
 | 8 | Do desk hours count towards "included room hours"? | No: only ROOM bookings count. | The plan column is named `included_room_hours` and the extra charge is per room hour. Desk use is part of the membership. |
