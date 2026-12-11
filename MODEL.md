@@ -245,7 +245,7 @@ erDiagram
 | 16 | Is "Freelance" a company? | No. Freelancers have no company (`company_id` is null). | Treating "Freelance" as one company would group unrelated people as colleagues. |
 | 17 | Notes contain a billing instruction ("Invoice to the company, attention accounts"). | Pull it into `member.invoice_to_company`. Other notes stay as free text. | Anything the business acts on systematically belongs in a column; preferences don't. |
 | 18 | Do the free-form notes belong in this database or a document store? | Modelled as `member_note` (with an optional `jsonb` field) for now. Final call in the design rationale. | The brief asks for a reasoned recommendation; the model keeps either option open. |
-| 19 | How does the virtual-office membership fit? | A plan with category VIRTUAL, 0 included room hours, and the features BUSINESS_ADDRESS and MAIL_HANDLING but not DESK_ACCESS. It can book rooms at the extra-hour rate. | The change becomes new rows in `plan`, `plan_price` and `plan_feature`, with no schema rebuild. |
+| 19 | How does the virtual-office membership fit? | A plan with category VIRTUAL, 0 included room hours, and the features BUSINESS_ADDRESS, MAIL_HANDLING and ROOM_BOOKING but not DESK_ACCESS. It can book rooms at the extra-hour rate. | The change becomes new rows in `plan`, `plan_price` and `plan_feature`, with no schema rebuild. |
 | 20 | What are the invoice statuses? | ISSUED, PAID, VOID. Wrong invoices are voided and reissued, never edited or deleted. | Data has ISSUED and PAID; VOID keeps the audit trail intact. |
 | 21 | Currency. | All amounts are Ghana cedis (GHS), stored with 2 decimal places. | The export uses `amount_ghs` throughout. |
 | 22 | "Today" and "last month". | Today is 2025-02-28; last month is February 2025. | Stated in `BUSINESS_QUESTIONS.md`. |
@@ -255,3 +255,40 @@ erDiagram
 ## 6. Design rationale
 
 *To be completed once the schema, queries and data-access layer are built.*
+
+---
+
+## 7. Improvement beyond the brief: the monthly bill check
+
+**What it is.** `monthly_bill(month)` in `sql/05_monthly_bill.sql` lists, for every member, what they
+should pay for a month (plan fee plus extra room hours) next to what was invoiced. The last column,
+`not_invoiced`, is the money still to be charged, or a negative amount if the member was overcharged.
+
+```sql
+SELECT * FROM hub.monthly_bill('2025-02-01');
+```
+
+**The problem it solves.** Every plan has a price for extra room hours (40 to 60 GHS), but none of
+today's records show when one is owed. Staff would have to count each member's bookings by hand.
+
+**Why it is worth having**
+
+- **It protects income.** One member going 2 hours over on FLEX owes 120 GHS on top of a 300 GHS fee.
+- **The virtual office depends on it.** That plan includes 0 room hours, so every room hour is
+  chargeable. Without this check, those hours could be used and never billed.
+- **It prevents disputes.** Staff can run it before sending invoices and fix a wrong amount first.
+
+**What it shows today.** All 16 January and February invoices match what was owed, and nobody has gone
+over their hours. So it finds no lost money yet. The closest is Naa Dedei, who used 4 of 4 hours in
+February: her next room hour would have been the first one to charge.
+
+**Choices made**
+
+- It uses the plan and price in force on the last day of the month, the same rule as invoices (#6).
+- Only confirmed room bookings count; desks and cancelled bookings do not (#8, #12).
+- It calculates from the bookings each time and stores nothing, so it can't disagree with them.
+- It reports and does not raise invoices: a person still decides what to charge.
+
+**Limits.** A member whose membership ends before the last day of the month is not listed, because #6
+gives no rule for billing a part month. A plan's included hours have no history, so changing them
+would also change the result for past months.
