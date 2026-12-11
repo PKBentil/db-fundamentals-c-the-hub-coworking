@@ -3,7 +3,8 @@
 This document holds the data model for The Hub Coworking: what the business needs, the conceptual
 and logical ERDs, and the ambiguity log. It was written **before** any schema, after loading the
 CSV exports as-is and querying them (see `exploration/`). The design rationale (section 6) and the
-improvement (section 7) were added once the schema, queries and Java layer were built.
+improvement (section 7) were added once the schema, queries and Java layer were built. Section 8 lists
+what changed after the model review.
 
 ---
 
@@ -14,11 +15,11 @@ improvement (section 7) were added once the schema, queries and Java layer were 
 | A room or desk can never be booked twice for the same hour | Stated | `booking` holds a time range per resource; the schema rejects overlapping ranges for the same resource |
 | How well each room is used, including rooms nobody booked | Stated | `resource` is a master list independent of bookings |
 | Revenue per member | Stated | `invoice` belongs to a member and a billing month |
-| Members barely using what they pay for, including members who never book | Stated | `member` exists independently of bookings; plan defines included room hours |
+| Members barely using what they pay for, including members who never book | Stated | `member` exists independently of bookings; `plan_price` holds the room hours a plan includes |
 | Reconstruct any invoice, including the plan held when it was raised | Stated | `invoice` points to the exact `membership` (plan period) and `plan_price` it was raised under |
 | Which plan a member was on, on any date | Stated | `membership` keeps one row per period on a plan; nothing is overwritten |
 | Who changed a booking or a price, and when | Stated | `audit_log` records every change to bookings, prices, memberships and invoices, with the staff user and time |
-| Prices change over time without rewriting old invoices | Implied | `plan_price` is a dated history; a new price is a new row |
+| Prices and included hours change over time without rewriting old invoices | Implied | `plan_price` is a dated history; new terms are a new row |
 | One person is one member, whatever case their email is typed in | Implied (data) | Surrogate `member_id`; email unique case-insensitively |
 | Virtual-office plans with no desk | Coming change | Plans have a category and a set of features; adding one is data, not a schema change |
 | Free-form notes about members and companies | Stated, placement open | `member_note` entity; where it should live is argued in the design rationale |
@@ -63,7 +64,7 @@ erDiagram
 | Company | An organisation members belong to. Optional: freelancers have none. |
 | Member | A person who holds a membership and books space. |
 | Plan | A membership product (FLEX, RESIDENT, STUDIO, and later VIRTUAL OFFICE). |
-| Plan price | What a plan costs during a period. Prices change; old ones are kept. |
+| Plan price | What a plan costs, and how many room hours it includes, during a period. Terms change; old ones are kept. |
 | Feature | Something a plan includes: desk access, room booking, business address, mail handling. |
 | Membership | A member being on a plan from one date to another. This is the plan history. |
 | Resource | A bookable room or desk. |
@@ -99,12 +100,12 @@ erDiagram
         text    code UK "FLEX, RESIDENT, STUDIO, VIRTUAL"
         text    name
         text    category "PHYSICAL or VIRTUAL"
-        int     included_room_hours ">= 0"
     }
     PLAN_PRICE {
         bigint  plan_price_id PK
         bigint  plan_id FK
         numeric monthly_fee "> 0"
+        int     included_room_hours ">= 0"
         numeric extra_room_hour_fee ">= 0"
         date    valid_from
         date    valid_to "null = current; no overlaps per plan"
@@ -231,13 +232,13 @@ erDiagram
 | 2 | Does the no-double-booking rule cover desks too? | Yes: rooms and desks. | `BUSINESS_QUESTIONS.md` says "a room or desk can never be booked twice". |
 | 3 | Is `LINDA@owusuco.com` a different member from `linda@owusuco.com`? | Same member. Email is stored once and unique case-insensitively. | Email addresses are case-insensitive in practice; same name and plan; the uppercase row is a data-entry slip. |
 | 4 | Efua appears only on invoices: no name, no company. | Load Efua as a member under that name (taken from the email address) and no company, to be completed by staff. | Efua is a paying member and must appear in usage and revenue answers. Inventing a surname would be worse than an incomplete record. |
-| 5 | Which plan was each member on before the change log starts, and since when? | Every membership history starts 2025-01-01. For a member in the change log, the first plan is the `old_plan` of their earliest change; for everyone else it is the plan their January invoice fee matches. *(Revised while writing the seed: the first draft used the January invoice for everyone, which is wrong for Bright, whose January invoice was raised after the change.)* | The earliest data is January 2025. The change log is the only record of earlier plans; for members who never changed, their January invoice and their current plan agree, which the seed script checks. |
+| 5 | Which plan was each member on before the change log starts, and since when? | **Assumption, not a fact from the data:** every membership history starts 2025-01-01. For a member in the change log, the first plan is the `old_plan` of their earliest change; for everyone else it is the plan their January invoice fee matches. *(Revised while writing the seed: the first draft used the January invoice for everyone, which is wrong for Bright, whose January invoice was raised after the change.)* | The earliest data is January 2025. The change log is the only record of earlier plans; for members who never changed, their January invoice and their current plan agree, which the seed script checks. The real start dates are not in the export, so 2025-01-01 only means "no later than this". The same assumption sets `member.joined_on` and the start of each plan's price. If The Hub finds an earlier date, staff add an earlier `membership` row ending on 2025-01-01; nothing is rewritten. |
 | 6 | When is an invoice "raised", and which plan does it use? | An invoice is raised on the last day of its billing month and charges the full fee of the plan held on that day. No pro-rating. | This is the only rule consistent with the data: Bright moved to STUDIO on 15 Jan and was charged 2000 for January; Zainab moved to FLEX on 1 Feb and was charged 900 (RESIDENT) for January. |
 | 7 | How do bookings longer than an hour work? | A booking is a time range of whole hours. The sample data is all one-hour bookings. | A range lets the database detect overlaps of any length, not only identical start times. |
 | 8 | Do desk hours count towards "included room hours"? | No: only ROOM bookings count. | The plan column is named `included_room_hours` and the extra charge is per room hour. Desk use is part of the membership. |
 | 9 | Which rooms and desks exist? Do any exist that were never booked? | Room A, Room B, Desk 1, Desk 2, Desk 3. Capacity unknown (nullable). | Only these appear in any data; inventing rooms would distort utilisation. New ones are added as rows. |
 | 10 | When is a room "available"? | Weekdays 09:00 to 17:00, ignoring public holidays. February 2025 = 20 weekdays x 8 h = 160 h per room. | Stated in `BUSINESS_QUESTIONS.md`. No public holidays in Ghana fall in February 2025. |
-| 11 | Can bookings fall outside opening hours? | No; the schema rejects them. | All existing data respects opening hours, and utilisation is measured against those hours. |
+| 11 | Can bookings fall outside opening hours? | No; the schema rejects them. | All existing data respects opening hours, and utilisation is measured against those hours. Opening on a Saturday would be a schema change: see 6.1. |
 | 12 | Do cancelled bookings free the slot? | Yes. They stay in the table with status CANCELLED. | Disputes need the history; the slot must still be bookable by someone else. |
 | 13 | Who is "Manager" in the change log, and who counts as "who changed it"? | Changes are recorded against a named staff user. The two historic changes are attributed to a staff user `manager`. | The brief asks for who and when. A role name is not a person, but it is all the old data has. |
 | 14 | Which changes need an audit trail? | Bookings, plan prices, memberships and invoices. | The brief names bookings and prices; memberships and invoices are what a dispute reconstructs. |
@@ -249,6 +250,8 @@ erDiagram
 | 20 | What are the invoice statuses? | ISSUED, PAID, VOID. Wrong invoices are voided and reissued, never edited or deleted. | Data has ISSUED and PAID; VOID keeps the audit trail intact. |
 | 21 | Currency. | All amounts are Ghana cedis (GHS), stored with 2 decimal places. | The export uses `amount_ghs` throughout. |
 | 22 | "Today" and "last month". | Today is 2025-02-28; last month is February 2025. | Stated in `BUSINESS_QUESTIONS.md`. |
+| 23 | Can the room hours a plan includes change over time? | Yes. `included_room_hours` sits in `plan_price`, next to the fee, with the same dates. *(Revised after the model review: it was first a column on `plan`, with no dates.)* | With no dates, changing 4 hours to 2 today would also change what February's bill should have been. |
+| 24 | Do the imported rows have audit entries? | No. The seed runs before the audit triggers exist, so the log starts after the import. The exception is the two plan changes in the old log, which the seed writes in by hand under `manager` with their original dates. | The old system didn't record who made each booking or when, so an entry per row would only say "the import did this". A row with no `INSERT` entry came from the CSV exports, which stay in `data/`. |
 
 ---
 
@@ -274,6 +277,25 @@ booking. That is how Efua, who pays 2000 GHS a month and never books, stayed out
 **Rules sit as low as they can.** Rules about one row are `CHECK` constraints, and rules between rows
 are unique or exclusion constraints. Triggers are used only for rules that need another table, such as
 "this member's plan must include desks".
+
+**Opening hours are part of the schema, so opening on a Saturday is a schema change.** It is not a new
+row. Someone with rights to alter the table replaces one constraint:
+
+```sql
+ALTER TABLE hub.booking
+    DROP CONSTRAINT ck_booking_weekday,
+    ADD  CONSTRAINT ck_booking_weekday CHECK (extract(isodow FROM lower(period)) BETWEEN 1 AND 6);
+```
+
+Existing bookings still pass, because the new rule is wider. Question 1 must change too: it counts
+weekdays times 8 hours as the time a room was available. Different Saturday hours would also mean
+changing `ck_booking_opening_hours`. The Java message "Bookings must be on a weekday" would need
+new wording as well.
+
+This is a trade-off. A `CHECK` is simple and cannot be bypassed, and the brief gives one fixed set of
+hours. If hours start to vary by day, or staff need to change them, they should become data: an
+`opening_hours` table (weekday, opens, closes, valid from, valid to) checked by a trigger, with
+question 1 reading the same table.
 
 ### 6.2 Normalization
 
@@ -302,7 +324,7 @@ Three places repeat data on purpose:
 These answer two different questions, so they are stored separately.
 
 **"What was true on that date?"** is answered by dated rows. `membership` and `plan_price` each have a
-`valid_from` and a `valid_to`. A plan or price change ends the current row and adds a new one, and
+`valid_from` and a `valid_to`. A change of plan, price or included hours ends the current row and adds a new one, and
 constraints stop periods overlapping. Each invoice points to the exact plan period and price it was
 raised under. That is how Zainab's dispute is settled: 900 GHS on RESIDENT in January, 300 GHS on FLEX
 in February, after a change on 1 February.
@@ -321,8 +343,7 @@ deletions.
   with an account that does not own the tables.
 - The database trusts the application to give the right staff name. It checks that the name exists, not
   that the person is who they say they are.
-- `plan.included_room_hours` has no dated history. If The Hub plans to change it, it should move into
-  `plan_price`, which already has dates.
+- Rows loaded by the seed have no audit entry, because the triggers are installed after it (#24).
 - Ending a membership does not cancel bookings already made for later dates.
 
 ### 6.4 How the virtual office fits
@@ -331,8 +352,8 @@ It needs new rows, not new tables or columns:
 
 | Step | Table |
 |---|---|
-| Add the plan, category `VIRTUAL`, 0 included room hours | `plan` |
-| Set its monthly fee and room-hour rate | `plan_price` |
+| Add the plan, category `VIRTUAL` | `plan` |
+| Set its monthly fee, 0 included room hours and room-hour rate | `plan_price` |
 | Give it a business address, mail handling and room booking, but **not** desk access | `plan_feature` |
 | Sign members up | `membership` |
 
@@ -366,8 +387,20 @@ billing, so it did. "Prefers the window desk" stays a note.
 **What would change this answer:** large attachments such as scanned contracts, a very large volume of
 notes, or note types with deeply nested content that is mostly used without the member. None is in sight.
 
-**Limit.** Notes belong to a member. A note about a whole company would need an optional `company_id` on
-`member_note`, or a small table of its own.
+**Limit: notes about a company.** Today a note must belong to a member. One exported note, "Team of four,
+books Room B weekly", is really about a company. It is stored on Tunde, the only member from that company,
+so nothing is lost yet. When company notes are needed, the same table takes both kinds:
+
+```sql
+ALTER TABLE hub.member_note
+    ALTER COLUMN member_id DROP NOT NULL,
+    ADD COLUMN company_id bigint REFERENCES hub.company (company_id) ON DELETE CASCADE,
+    ADD CONSTRAINT ck_note_has_one_owner CHECK (num_nonnulls(member_id, company_id) = 1);
+```
+
+The last line makes every note belong to exactly one member or one company, never both or neither.
+Existing notes are untouched. Copying a company note onto each of its members would be worse: the copies
+could disagree, which is the problem the old spreadsheet had.
 
 ### 6.6 The Java layer
 
@@ -419,11 +452,22 @@ February: one more room hour would have been the first one to charge.
 
 **Choices made**
 
-- It uses the plan and price in force on the last day of the month, the same rule as invoices (#6).
+- It uses the plan, price and included hours in force on the last day of the month, the same rule as invoices (#6).
 - Only confirmed room bookings count; desks and cancelled bookings do not (#8, #12).
 - It calculates from the bookings each time and stores nothing, so it can't disagree with them.
 - It reports and does not raise invoices: a person still decides what to charge.
 
 **Limits.** A member whose membership ends before the last day of the month is not listed, because #6
-gives no rule for billing a part month. A plan's included hours have no history, so changing them
-would also change the result for past months.
+gives no rule for billing a part month.
+
+---
+
+## 8. Changes after the model review
+
+| Point raised | What was done | Where |
+|---|---|---|
+| `included_room_hours` had no dates, so a change would alter past months | **Schema changed:** moved from `plan` to `plan_price`. Tests show that cutting the hours in March leaves February's bill alone, and that editing them in place is refused | #23, `sql/01_schema.sql` |
+| What happens if The Hub opens on a Saturday? | Stated: a schema change, with the exact statement and when hours should become data | #11, 6.1 |
+| Every membership starts on 2025-01-01 | Labelled as an assumption, with how to correct it | #5 |
+| Notes belong to members only | Stated how a company note would be stored | 6.5 |
+| Seeded rows have no audit entries | Stated, with the reason and the exception | #24, 6.3 |
