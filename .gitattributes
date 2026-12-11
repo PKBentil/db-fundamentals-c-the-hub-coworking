@@ -1,0 +1,2 @@
+# Store text files with the same line endings whoever commits them.
+* text=auto

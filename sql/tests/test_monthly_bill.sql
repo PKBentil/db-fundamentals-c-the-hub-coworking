@@ -24,7 +24,7 @@ SELECT pg_temp.check_true('January and February: all 16 invoices match what was 
     (SELECT count(*) = 16 AND bool_and(not_invoiced = 0)
      FROM (SELECT * FROM hub.monthly_bill('2025-01-01')
            UNION ALL SELECT * FROM hub.monthly_bill('2025-02-01')) x));
-SELECT pg_temp.check_true('Efua, who booked nothing, is still billed her fee',
+SELECT pg_temp.check_true('Efua, who booked nothing, is still billed the plan fee',
     (SELECT room_hours = 0 AND amount_due = 2000 FROM hub.monthly_bill('2025-02-01') WHERE member = 'Efua'));
 SELECT pg_temp.check_true('Zainab is on RESIDENT in January and FLEX in February',
     (SELECT plan = 'RESIDENT' FROM hub.monthly_bill('2025-01-01') WHERE member = 'Zainab Musah')

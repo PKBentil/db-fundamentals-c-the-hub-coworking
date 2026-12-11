@@ -37,8 +37,7 @@ CREATE TABLE raw.plan_changes (
     changed_by   text
 );
 
-
-
+-- The CSVs must be in /data inside the container (see README.md).
 \copy raw.bookings     FROM '/data/bookings.csv'     WITH (FORMAT csv, HEADER true)
 \copy raw.invoices     FROM '/data/invoices.csv'     WITH (FORMAT csv, HEADER true)
 \copy raw.plans        FROM '/data/plans.csv'        WITH (FORMAT csv, HEADER true)

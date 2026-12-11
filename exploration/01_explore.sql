@@ -1,3 +1,6 @@
+-- Questions asked of the raw CSV copies before designing anything.
+-- Run after 00_raw_load.sql. The answers are written up in FINDING.md.
+
 -- A: Which resource is booked more than once for the same hour? (the double-booking)
 SELECT resource,
        hour_starting,
@@ -6,7 +9,6 @@ SELECT resource,
 FROM raw.bookings
 GROUP BY resource, hour_starting
 HAVING count(*) > 1;
-
 
 -- B: Each email should mean one person - check how often details repeat and whether they disagree.
 SELECT member_email,
@@ -19,8 +21,7 @@ FROM raw.bookings
 GROUP BY member_email
 ORDER BY member_email;
 
-
--- C: Zainab changed plan on 2025-02-01 - what plan do her bookings before and after show?
+-- C: Zainab changed plan on 2025-02-01 - what plan do the bookings before and after show?
 SELECT booking_id, hour_starting, current_plan
 FROM raw.bookings
 WHERE member_email = 'zainab@sahelfoods.com'

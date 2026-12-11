@@ -6,16 +6,16 @@ Query letters below refer to the comments in that file.
 ## Problems found
 
 1. **Double-booking (A):** Room A at 2025-02-20 11:00 is booked twice (booking 44 Nii Armah, booking 45 Zainab Musah). Nothing prevents it.
-2. **Inconsistent member identity (B, D2):** Linda appears as both linda@owusuco.com and LINDA@owusuco.com; the uppercase row (booking 46) has no company. A plain join on email treats her as two people, so her uppercase booking matches no invoice. Email is a fragile identifier.
+2. **Inconsistent member identity (B, D2):** Linda appears as both linda@owusuco.com and LINDA@owusuco.com; the uppercase row (booking 46) has no company. A plain join on email treats Linda as two people, so the uppercase booking matches no invoice. Email is a fragile identifier.
 3. **Repeated member details (B):** name/company/plan/notes are copied onto every booking row (Naa: 11 copies), so one change must be made in many places, and Linda's blank-company row shows what happens when one copy is missed.
 4. **Plan history is overwritten (C, C2, G2):** `current_plan` on bookings is always today's plan. All bookings are from February (2025-02-03 to 2025-02-27), so they cannot tell us anything about January. The only history is a two-row, hand-typed `plan_changes` log, with `changed_by = 'Manager'` (a role, not a person).
-5. **A paying member with no activity (D, H):** efua@greenghana.org is invoiced 2000/month (STUDIO fee) but has zero bookings. She exists only as an email on invoices, so we don't know her name or company. A query with an inner JOIN would drop her entirely.
+5. **A paying member with no activity (D, H):** efua@greenghana.org is invoiced 2000/month (STUDIO fee) but has zero bookings. Efua exists only as an email on invoices, so the full name and company are unknown. A query with an inner JOIN would drop this member entirely.
 6. **Invoices don't record their plan (G1):** the plan can only be guessed by matching the amount to a plan fee. That works today only because every plan has a different fee.
-   - Zainab: January 900 (RESIDENT), February 300 (FLEX), consistent with her change on 2025-02-01. This is the dispute in business question 4.
-   - Bright: changed RESIDENT -> STUDIO on 2025-01-15, yet his January invoice is 2000 (full STUDIO fee). He was not charged pro rata for the two weeks on RESIDENT.
+   - Zainab: January 900 (RESIDENT), February 300 (FLEX), consistent with the plan change on 2025-02-01. This is the dispute in business question 4.
+   - Bright: changed RESIDENT -> STUDIO on 2025-01-15, yet the January invoice is 2000 (full STUDIO fee). Bright was not charged pro rata for the two weeks on RESIDENT.
 7. **No master list of rooms and desks (E):** resources exist only because someone booked them: Room A, Room B, Desk 1-3. A room nobody booked would not appear at all, yet business question 1 asks for "rooms nobody booked".
 8. **"Company" is not always a company (B, I):** Kojo and Naa have company "Freelance". Efua has none known.
-9. **Notes mix real data with free text (I):** "Invoice to the company, attention accounts" (Linda) is a billing rule hidden in a note; "Team of four, books Room B weekly" (Tunde) describes the company and contradicts the data (he booked once in February). The others are preferences ("window desk", "quiet room", "dog on Fridays").
+9. **Notes mix real data with free text (I):** "Invoice to the company, attention accounts" (Linda) is a billing rule hidden in a note; "Team of four, books Room B weekly" (Tunde) describes the company and contradicts the data (one booking in February). The others are preferences ("window desk", "quiet room", "dog on Fridays").
 
 ## Checked and fine
 

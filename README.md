@@ -1,12 +1,25 @@
-# The Hub Coworking: Data and Business Questions
+# The Hub Coworking
 
-Starter materials for the **Database Fundamentals** applied lab. Read the lab brief
-alongside these files; it explains the business and how your work is assessed.
-There is no starter code: you design and build the database from the brief.
+A PostgreSQL database for a coworking business that kept its records in a calendar and a spreadsheet. It makes
+double-booking a room or desk impossible, keeps the history of plans and prices, records who changed
+what, and answers the owner's business questions in SQL. A small Java layer reads and writes members
+and bookings.
 
-## Running this solution
+Built for the **Database Fundamentals** applied lab.
 
-The design, ambiguity log and rationale are in [MODEL.md](MODEL.md).
+## Where to find things
+
+| Path | What it holds |
+|---|---|
+| [MODEL.md](MODEL.md) | The design: diagrams, ambiguity log, rationale and the improvement beyond the brief |
+| [BUSINESS_QUESTIONS.md](BUSINESS_QUESTIONS.md) | The questions to answer and the rule to enforce |
+| [data/](data) | The original CSV exports |
+| [exploration/](exploration) | Loading and querying the raw data, and [what it showed](exploration/FINDING.md) |
+| [sql/](sql) | Schema, seed data, audit trail, business questions and improvement, numbered in order |
+| [sql/tests/](sql/tests) | 54 checks that the rules hold |
+| [java/](java) | Data-access layer for members and bookings, with a runnable demo |
+
+## Running it
 
 **You need** Docker, and for the Java demo a JDK (21 or later) and Maven. Run everything from the project
 folder. The commands are for Windows PowerShell; in bash, use `docker exec -i ... < file` instead of
@@ -71,7 +84,13 @@ demo at Docker instead, then run it again:
 $env:HUB_DB_URL = "jdbc:postgresql://127.0.0.2:5432/hub"
 ```
 
-## What you are given
+## The original lab instructions
+
+Starter materials for the **Database Fundamentals** applied lab. Read the lab brief
+alongside these files; it explains the business and how your work is assessed.
+There is no starter code: you design and build the database from the brief.
+
+### What you are given
 
 - `data/bookings.csv`, `data/invoices.csv`, `data/plans.csv`, `data/plan_changes.csv`: today's records.
 - `BUSINESS_QUESTIONS.md`: the questions your database and SQL must answer, and the
@@ -81,7 +100,7 @@ The files are exports from how the business keeps its records today. They are me
 on purpose. Read them before you design anything: they show what goes wrong when the
 data lives this way.
 
-## Setting up PostgreSQL
+### Setting up PostgreSQL
 
 The lab uses **PostgreSQL**. The quickest setup is Docker:
 
@@ -93,7 +112,7 @@ Then connect with any client (psql, IntelliJ's database tool, DBeaver) to
 `localhost:5432`, user `postgres`, password `lab`. Load the CSV files with your
 client's import tool or with `\copy` in psql.
 
-## What you hand in
+### What you hand in
 
 See the lab brief for the full list. In short:
 
