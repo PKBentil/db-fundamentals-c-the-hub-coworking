@@ -20,10 +20,38 @@ LANGUAGE sql AS $$
 $$;
 
 -- The real data
-SELECT pg_temp.check_true('January and February: all 16 invoices match what was owed',
-    (SELECT count(*) = 16 AND bool_and(not_invoiced = 0)
-     FROM (SELECT * FROM hub.monthly_bill('2025-01-01')
-           UNION ALL SELECT * FROM hub.monthly_bill('2025-02-01')) x));
+-- What each seeded member owes. One line per member and month, so a failure names the bill that is wrong.
+WITH expected (month, member, plan, amount_due) AS (VALUES
+    (DATE '2025-01-01', 'Bright Asare', 'STUDIO',   2000),
+    (DATE '2025-01-01', 'Efua',         'STUDIO',   2000),
+    (DATE '2025-01-01', 'Kojo Anane',   'FLEX',      300),
+    (DATE '2025-01-01', 'Linda Owusu',  'RESIDENT',  900),
+    (DATE '2025-01-01', 'Naa Dedei',    'FLEX',      300),
+    (DATE '2025-01-01', 'Nii Armah',    'RESIDENT',  900),
+    (DATE '2025-01-01', 'Tunde Bello',  'RESIDENT',  900),
+    (DATE '2025-01-01', 'Zainab Musah', 'RESIDENT',  900),
+    (DATE '2025-02-01', 'Bright Asare', 'STUDIO',   2000),
+    (DATE '2025-02-01', 'Efua',         'STUDIO',   2000),
+    (DATE '2025-02-01', 'Kojo Anane',   'FLEX',      300),
+    (DATE '2025-02-01', 'Linda Owusu',  'RESIDENT',  900),
+    (DATE '2025-02-01', 'Naa Dedei',    'FLEX',      300),
+    (DATE '2025-02-01', 'Nii Armah',    'RESIDENT',  900),
+    (DATE '2025-02-01', 'Tunde Bello',  'RESIDENT',  900),
+    (DATE '2025-02-01', 'Zainab Musah', 'FLEX',      300)
+),
+actual AS (
+    SELECT months.month, b.*
+    FROM (VALUES (DATE '2025-01-01'), (DATE '2025-02-01')) AS months(month)
+    CROSS JOIN LATERAL hub.monthly_bill(months.month) b
+)
+SELECT pg_temp.check_true(
+           format('%s %s: expected %s at %s, fully invoiced; got %s at %s, %s not invoiced',
+                  to_char(month, 'YYYY-MM'), member, e.plan, e.amount_due,
+                  coalesce(a.plan, 'no bill'), a.amount_due, a.not_invoiced),
+           coalesce(a.plan = e.plan AND a.amount_due = e.amount_due AND a.not_invoiced = 0, false))
+FROM expected e
+FULL JOIN actual a USING (month, member)     -- FULL JOIN: a missing or an unexpected bill also fails
+ORDER BY month, member;
 SELECT pg_temp.check_true('Efua, who booked nothing, is still billed the plan fee',
     (SELECT room_hours = 0 AND amount_due = 2000 FROM hub.monthly_bill('2025-02-01') WHERE member = 'Efua'));
 SELECT pg_temp.check_true('Zainab is on RESIDENT in January and FLEX in February',
@@ -46,12 +74,16 @@ SELECT pg_temp.check_true('nobody else''s bill changed',
     (SELECT bool_and(not_invoiced = 0) FROM hub.monthly_bill('2025-02-01') WHERE member <> 'Naa Dedei'));
 
 -- Void the old invoice and reissue it with the extra hours
-UPDATE hub.invoice SET status = 'VOID' WHERE invoice_no = 'INV-012';
+SELECT i.invoice_id AS naa_invoice
+FROM hub.invoice i JOIN hub.member m ON m.member_id = i.member_id
+WHERE m.email = 'naa.dedei@example.com' AND i.billing_month = '2025-02-01'
+\gset
+UPDATE hub.invoice SET status = 'VOID' WHERE invoice_id = :naa_invoice;
 SELECT pg_temp.check_true('a voided invoice no longer counts as charged',
     (SELECT not_invoiced = 420 FROM hub.monthly_bill('2025-02-01') WHERE member = 'Naa Dedei'));
 INSERT INTO hub.invoice (invoice_no, member_id, membership_id, plan_price_id, billing_month, issued_on, amount)
-SELECT 'TEST-012', member_id, membership_id, plan_price_id, billing_month, issued_on, 420
-FROM hub.invoice WHERE invoice_no = 'INV-012';
+SELECT 'TEST-REISSUE', member_id, membership_id, plan_price_id, billing_month, issued_on, 420
+FROM hub.invoice WHERE invoice_id = :naa_invoice;
 SELECT pg_temp.check_true('once reissued at 420, nothing is outstanding',
     (SELECT not_invoiced = 0 FROM hub.monthly_bill('2025-02-01') WHERE member = 'Naa Dedei'));
 
@@ -62,7 +94,8 @@ SELECT pg_temp.check_true('cancelling the booking removes the charge and shows t
     (SELECT extra_charge = 0 AND not_invoiced = -120 FROM hub.monthly_bill('2025-02-01') WHERE member = 'Naa Dedei'));
 
 -- A new price applies from its own month only
-UPDATE hub.plan_price SET valid_to = '2025-03-01' WHERE monthly_fee = 300;
+UPDATE hub.plan_price SET valid_to = '2025-03-01'
+ WHERE plan_id = (SELECT plan_id FROM hub.plan WHERE code = 'FLEX');
 INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
 SELECT plan_id, 350, 70, '2025-03-01' FROM hub.plan WHERE code = 'FLEX';
 SELECT pg_temp.check_true('a March price rise leaves February alone',

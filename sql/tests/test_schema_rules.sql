@@ -7,7 +7,7 @@
 -- Every line of output should start with PASS.
 -- =====================================================================
 \set ON_ERROR_STOP 1
-SET search_path = hub, public;
+-- search_path is deliberately NOT set: the rules must hold for any client.
 BEGIN;
 
 -- Run a statement that MUST be refused with the given SQLSTATE.
@@ -36,28 +36,30 @@ END $$;
 -- ---------------------------------------------------------------------
 -- Fixtures (test-only data)
 -- ---------------------------------------------------------------------
-INSERT INTO feature (code, description) VALUES
+INSERT INTO hub.feature (code, description) VALUES
     ('DESK_ACCESS', 'desk'), ('ROOM_BOOKING', 'rooms'), ('MAIL_HANDLING', 'mail')
 ON CONFLICT (code) DO NOTHING;   -- already there if the seed has run
-INSERT INTO plan (code, name, category, included_room_hours) VALUES
+INSERT INTO hub.plan (code, name, category, included_room_hours) VALUES
     ('T_PHYS', 'Test physical', 'PHYSICAL', 4),
     ('T_VIRT', 'Test virtual',  'VIRTUAL',  0);
-INSERT INTO plan_feature (plan_id, feature_id)
-SELECT p.plan_id, f.feature_id FROM plan p, feature f
+INSERT INTO hub.plan_feature (plan_id, feature_id)
+SELECT p.plan_id, f.feature_id FROM hub.plan p, hub.feature f
 WHERE (p.code = 'T_PHYS' AND f.code IN ('DESK_ACCESS', 'ROOM_BOOKING'))
    OR (p.code = 'T_VIRT' AND f.code IN ('ROOM_BOOKING', 'MAIL_HANDLING'));
-INSERT INTO plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
-SELECT plan_id, 300, 60, DATE '2025-01-01' FROM plan WHERE code LIKE 'T\_%';
-INSERT INTO member (full_name, email) VALUES
+INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
+SELECT plan_id, 300, 60, DATE '2025-01-01' FROM hub.plan WHERE code LIKE 'T\_%';
+INSERT INTO hub.member (full_name, email) VALUES
     ('Ada Phys', 'ada@test.com'), ('Ben Virt', 'ben@test.com'), ('Cy Nobody', 'cy@test.com');
-INSERT INTO membership (member_id, plan_id, valid_from)
+INSERT INTO hub.membership (member_id, plan_id, valid_from)
 SELECT m.member_id, p.plan_id, DATE '2025-01-01'
-FROM member m JOIN plan p ON (m.email, p.code) IN (('ada@test.com', 'T_PHYS'), ('ben@test.com', 'T_VIRT'));
-INSERT INTO resource (name, resource_type) VALUES ('T Room', 'ROOM'), ('T Room 2', 'ROOM'), ('T Desk', 'DESK');
+FROM hub.member m JOIN hub.plan p ON (m.email, p.code) IN (('ada@test.com', 'T_PHYS'), ('ben@test.com', 'T_VIRT'));
+INSERT INTO hub.resource (name, resource_type) VALUES ('T Room', 'ROOM'), ('T Room 2', 'ROOM'), ('T Desk', 'DESK');
 
--- Shorthands used in the statements below
-CREATE FUNCTION pg_temp.m(e text) RETURNS bigint LANGUAGE sql AS $$ SELECT member_id FROM hub.member WHERE email = e $$;
-CREATE FUNCTION pg_temp.r(n text) RETURNS bigint LANGUAGE sql AS $$ SELECT resource_id FROM hub.resource WHERE name = n $$;
+-- Look up the ids used in the statements below
+CREATE FUNCTION pg_temp.member_id_for(member_email text) RETURNS bigint
+LANGUAGE sql AS $$ SELECT member_id FROM hub.member WHERE email = member_email $$;
+CREATE FUNCTION pg_temp.resource_id_for(resource_name text) RETURNS bigint
+LANGUAGE sql AS $$ SELECT resource_id FROM hub.resource WHERE name = resource_name $$;
 
 -- ---------------------------------------------------------------------
 -- Tests
@@ -65,37 +67,39 @@ CREATE FUNCTION pg_temp.r(n text) RETURNS bigint LANGUAGE sql AS $$ SELECT resou
 SELECT result FROM (VALUES
  -- The rule: no double-booking
  (1,  pg_temp.expect_ok   ('booking 09-10 in a room',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ada@test.com'), pg_temp.r('T Room'), '[2025-02-03 09:00, 2025-02-03 10:00)')$q$)),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ada@test.com'), pg_temp.resource_id_for('T Room'), '[2025-02-03 09:00, 2025-02-03 10:00)')$q$)),
  (2,  pg_temp.expect_error('same room, same hour is refused (double-booking)',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ben@test.com'), pg_temp.r('T Room'), '[2025-02-03 09:00, 2025-02-03 10:00)')$q$, '23P01')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ben@test.com'), pg_temp.resource_id_for('T Room'), '[2025-02-03 09:00, 2025-02-03 10:00)')$q$, '23P01')),
  (3,  pg_temp.expect_error('booking starting before 09:00 is refused',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ben@test.com'), pg_temp.r('T Room'), '[2025-02-03 08:00, 2025-02-03 11:00)')$q$, '23514')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ben@test.com'), pg_temp.resource_id_for('T Room'), '[2025-02-03 08:00, 2025-02-03 11:00)')$q$, '23514')),
  (4,  pg_temp.expect_error('3-hour booking overlapping a booked hour is refused',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ben@test.com'), pg_temp.r('T Room'), '[2025-02-03 09:00, 2025-02-03 12:00)')$q$, '23P01')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ben@test.com'), pg_temp.resource_id_for('T Room'), '[2025-02-03 09:00, 2025-02-03 12:00)')$q$, '23P01')),
  (5,  pg_temp.expect_ok   ('next hour 10-11 in the same room (touching, not overlapping)',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ben@test.com'), pg_temp.r('T Room'), '[2025-02-03 10:00, 2025-02-03 11:00)')$q$)),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ben@test.com'), pg_temp.resource_id_for('T Room'), '[2025-02-03 10:00, 2025-02-03 11:00)')$q$)),
  (6,  pg_temp.expect_ok   ('same hour in a different room',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ben@test.com'), pg_temp.r('T Room 2'), '[2025-02-03 09:00, 2025-02-03 10:00)')$q$)),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ben@test.com'), pg_temp.resource_id_for('T Room 2'), '[2025-02-03 09:00, 2025-02-03 10:00)')$q$)),
  (7,  pg_temp.expect_ok   ('desk booking',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ada@test.com'), pg_temp.r('T Desk'), '[2025-02-04 09:00, 2025-02-04 10:00)')$q$)),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ada@test.com'), pg_temp.resource_id_for('T Desk'), '[2025-02-04 09:00, 2025-02-04 10:00)')$q$)),
  (8,  pg_temp.expect_error('desk double-booking is refused too',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ada@test.com'), pg_temp.r('T Desk'), '[2025-02-04 09:00, 2025-02-04 10:00)')$q$, '23P01')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ada@test.com'), pg_temp.resource_id_for('T Desk'), '[2025-02-04 09:00, 2025-02-04 10:00)')$q$, '23P01')),
  (9,  pg_temp.expect_ok   ('a CANCELLED booking may sit on a taken slot (kept for history)',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period, status) VALUES (pg_temp.m('ben@test.com'), pg_temp.r('T Room'), '[2025-02-03 09:00, 2025-02-03 10:00)', 'CANCELLED')$q$)),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period, status) VALUES (pg_temp.member_id_for('ben@test.com'), pg_temp.resource_id_for('T Room'), '[2025-02-03 09:00, 2025-02-03 10:00)', 'CANCELLED')$q$)),
  (10, pg_temp.expect_error('...but cannot be re-confirmed while the slot is taken',
-        $q$UPDATE hub.booking SET status = 'CONFIRMED' WHERE status = 'CANCELLED'$q$, '23P01')),
+        $q$UPDATE hub.booking SET status = 'CONFIRMED'
+           WHERE member_id = pg_temp.member_id_for('ben@test.com') AND resource_id = pg_temp.resource_id_for('T Room')
+             AND period = '[2025-02-03 09:00, 2025-02-03 10:00)' AND status = 'CANCELLED'$q$, '23P01')),
  -- Booking shape
  (11, pg_temp.expect_error('half-hour booking is refused',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ada@test.com'), pg_temp.r('T Room 2'), '[2025-02-05 09:00, 2025-02-05 09:30)')$q$, '23514')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ada@test.com'), pg_temp.resource_id_for('T Room 2'), '[2025-02-05 09:00, 2025-02-05 09:30)')$q$, '23514')),
  (12, pg_temp.expect_error('Saturday booking is refused',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ada@test.com'), pg_temp.r('T Room 2'), '[2025-02-08 10:00, 2025-02-08 11:00)')$q$, '23514')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ada@test.com'), pg_temp.resource_id_for('T Room 2'), '[2025-02-08 10:00, 2025-02-08 11:00)')$q$, '23514')),
  (13, pg_temp.expect_error('booking ending after 17:00 is refused',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ada@test.com'), pg_temp.r('T Room 2'), '[2025-02-05 16:00, 2025-02-05 18:00)')$q$, '23514')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ada@test.com'), pg_temp.resource_id_for('T Room 2'), '[2025-02-05 16:00, 2025-02-05 18:00)')$q$, '23514')),
  -- Entitlement (virtual office)
  (14, pg_temp.expect_error('virtual-office member cannot book a desk',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('ben@test.com'), pg_temp.r('T Desk'), '[2025-02-06 09:00, 2025-02-06 10:00)')$q$, '23514')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('ben@test.com'), pg_temp.resource_id_for('T Desk'), '[2025-02-06 09:00, 2025-02-06 10:00)')$q$, '23514')),
  (15, pg_temp.expect_error('member with no membership cannot book',
-        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.m('cy@test.com'), pg_temp.r('T Room 2'), '[2025-02-06 09:00, 2025-02-06 10:00)')$q$, '23514')),
+        $q$INSERT INTO hub.booking (member_id, resource_id, period) VALUES (pg_temp.member_id_for('cy@test.com'), pg_temp.resource_id_for('T Room 2'), '[2025-02-06 09:00, 2025-02-06 10:00)')$q$, '23514')),
  -- Members
  (16, pg_temp.expect_error('same email in different case is refused',
         $q$INSERT INTO hub.member (full_name, email) VALUES ('Ada Again', 'ADA@test.com')$q$, '23505')),
@@ -105,7 +109,7 @@ SELECT result FROM (VALUES
         $q$DELETE FROM hub.member WHERE email = 'ada@test.com'$q$, '23503')),
  -- History
  (19, pg_temp.expect_error('overlapping memberships for one member are refused',
-        $q$INSERT INTO hub.membership (member_id, plan_id, valid_from) SELECT pg_temp.m('ada@test.com'), plan_id, DATE '2025-02-01' FROM hub.plan WHERE code = 'T_VIRT'$q$, '23P01')),
+        $q$INSERT INTO hub.membership (member_id, plan_id, valid_from) SELECT pg_temp.member_id_for('ada@test.com'), plan_id, DATE '2025-02-01' FROM hub.plan WHERE code = 'T_VIRT'$q$, '23P01')),
  (20, pg_temp.expect_error('two prices for one plan on the same day are refused',
         $q$INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from) SELECT plan_id, 999, 60, DATE '2025-03-01' FROM hub.plan WHERE code = 'T_PHYS'$q$, '23P01')),
  (21, pg_temp.expect_error('deleting a plan that members hold is refused',
@@ -117,29 +121,31 @@ ORDER BY n;
 SELECT pg_temp.expect_ok('valid invoice for January',
   $q$INSERT INTO hub.invoice (invoice_no, member_id, membership_id, plan_price_id, billing_month, issued_on, amount)
      SELECT 'T-1', ms.member_id, ms.membership_id, pp.plan_price_id, DATE '2025-01-01', DATE '2025-01-31', 300
-     FROM hub.membership ms JOIN hub.plan_price pp USING (plan_id) WHERE ms.member_id = pg_temp.m('ada@test.com')$q$) AS result
+     FROM hub.membership ms JOIN hub.plan_price pp USING (plan_id) WHERE ms.member_id = pg_temp.member_id_for('ada@test.com')$q$) AS result
 UNION ALL
 SELECT pg_temp.expect_error('second live invoice for the same member and month is refused',
   $q$INSERT INTO hub.invoice (invoice_no, member_id, membership_id, plan_price_id, billing_month, issued_on, amount)
      SELECT 'T-2', ms.member_id, ms.membership_id, pp.plan_price_id, DATE '2025-01-01', DATE '2025-01-31', 300
-     FROM hub.membership ms JOIN hub.plan_price pp USING (plan_id) WHERE ms.member_id = pg_temp.m('ada@test.com')$q$, '23505')
+     FROM hub.membership ms JOIN hub.plan_price pp USING (plan_id) WHERE ms.member_id = pg_temp.member_id_for('ada@test.com')$q$, '23505')
 UNION ALL
 SELECT pg_temp.expect_error('invoice priced with another plan''s price is refused',
   $q$INSERT INTO hub.invoice (invoice_no, member_id, membership_id, plan_price_id, billing_month, issued_on, amount)
      SELECT 'T-3', ms.member_id, ms.membership_id, pp.plan_price_id, DATE '2025-02-01', DATE '2025-02-28', 300
      FROM hub.membership ms, hub.plan_price pp JOIN hub.plan p USING (plan_id)
-     WHERE ms.member_id = pg_temp.m('ada@test.com') AND p.code = 'T_VIRT'$q$, '23514')
+     WHERE ms.member_id = pg_temp.member_id_for('ada@test.com') AND p.code = 'T_VIRT'$q$, '23514')
 UNION ALL
 SELECT pg_temp.expect_error('invoice using another member''s membership is refused',
   $q$INSERT INTO hub.invoice (invoice_no, member_id, membership_id, plan_price_id, billing_month, issued_on, amount)
-     SELECT 'T-4', pg_temp.m('cy@test.com'), ms.membership_id, pp.plan_price_id, DATE '2025-02-01', DATE '2025-02-28', 300
-     FROM hub.membership ms JOIN hub.plan_price pp USING (plan_id) WHERE ms.member_id = pg_temp.m('ada@test.com')$q$, '23503')
+     SELECT 'T-4', pg_temp.member_id_for('cy@test.com'), ms.membership_id, pp.plan_price_id, DATE '2025-02-01', DATE '2025-02-28', 300
+     FROM hub.membership ms JOIN hub.plan_price pp USING (plan_id) WHERE ms.member_id = pg_temp.member_id_for('ada@test.com')$q$, '23503')
 UNION ALL
 SELECT pg_temp.expect_error('deleting a price an invoice used is refused',
-  $q$DELETE FROM hub.plan_price WHERE plan_price_id IN (SELECT plan_price_id FROM hub.invoice)$q$, '23503')
+  $q$DELETE FROM hub.plan_price WHERE plan_price_id = (SELECT plan_price_id FROM hub.invoice WHERE invoice_no = 'T-1')$q$, '23503')
 UNION ALL
--- On the real data: the export's double-booking can't be confirmed.
-SELECT pg_temp.expect_error('seeded data: re-confirming booking 45 (the Room A double-booking) is refused',
-  $q$UPDATE hub.booking SET status = 'CONFIRMED' WHERE booking_id = 45 AND EXISTS (SELECT 1 FROM hub.booking WHERE booking_id = 44)$q$, '23P01');
+-- On the real data: the export's double-booking (Room A, 2025-02-20 11:00) can't be confirmed.
+SELECT pg_temp.expect_error('seeded data: re-confirming Zainab''s cancelled half of the Room A double-booking is refused',
+  $q$UPDATE hub.booking SET status = 'CONFIRMED'
+     WHERE member_id = pg_temp.member_id_for('zainab@sahelfoods.com') AND resource_id = pg_temp.resource_id_for('Room A')
+       AND period = '[2025-02-20 11:00, 2025-02-20 12:00)' AND status = 'CANCELLED'$q$, '23P01');
 
 ROLLBACK;
