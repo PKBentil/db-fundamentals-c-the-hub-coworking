@@ -72,8 +72,8 @@ SELECT pg_temp.check_true('a deleted booking can still be reconstructed',
 -- A price change done properly: end the old price, add the new one
 UPDATE hub.plan_price SET valid_to = DATE '2025-04-01'
  WHERE plan_id = (SELECT plan_id FROM hub.plan WHERE code = 'STUDIO');
-INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
-SELECT plan_id, 2200, 40, DATE '2025-04-01' FROM hub.plan WHERE code = 'STUDIO';
+INSERT INTO hub.plan_price (plan_id, monthly_fee, included_room_hours, extra_room_hour_fee, valid_from)
+SELECT plan_id, 2200, 30, 40, DATE '2025-04-01' FROM hub.plan WHERE code = 'STUDIO';
 SELECT pg_temp.check_true('a price change is recorded (old price ended, new price added)',
     (SELECT count(*) = 2 FROM hub.audit_log
      WHERE table_name = 'plan_price' AND changed_by = 'manager' AND changed_at = now()));
@@ -93,6 +93,8 @@ SELECT pg_temp.check_true('with nobody named, the database login is recorded',
 -- History cannot be rewritten
 SELECT pg_temp.expect_error('editing a fee in place is refused',
     $q$UPDATE hub.plan_price SET monthly_fee = 1 WHERE plan_id = (SELECT plan_id FROM hub.plan WHERE code = 'RESIDENT')$q$, '23514');
+SELECT pg_temp.expect_error('editing included room hours in place is refused',
+    $q$UPDATE hub.plan_price SET included_room_hours = 1 WHERE plan_id = (SELECT plan_id FROM hub.plan WHERE code = 'RESIDENT')$q$, '23514');
 SELECT pg_temp.expect_error('moving an existing membership to another plan is refused',
     $q$UPDATE hub.membership SET plan_id = (SELECT plan_id FROM hub.plan WHERE code = 'FLEX') WHERE plan_id = (SELECT plan_id FROM hub.plan WHERE code = 'STUDIO')$q$, '23514');
 SELECT pg_temp.expect_error('ending a membership before an invoice raised under it is refused',

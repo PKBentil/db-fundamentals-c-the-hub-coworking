@@ -62,20 +62,21 @@ CREATE INDEX ix_member_company ON member (company_id);
 -- Plans, their price history and their features
 -- ---------------------------------------------------------------------
 CREATE TABLE plan (
-    plan_id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code                text NOT NULL UNIQUE CHECK (code ~ '^[A-Z][A-Z_]*$'),
-    name                text NOT NULL CHECK (btrim(name) <> ''),
+    plan_id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code     text NOT NULL UNIQUE CHECK (code ~ '^[A-Z][A-Z_]*$'),
+    name     text NOT NULL CHECK (btrim(name) <> ''),
     -- PHYSICAL or VIRTUAL: the virtual office is a new row, not a new table (ambiguity #19).
-    category            text NOT NULL CHECK (category IN ('PHYSICAL', 'VIRTUAL')),
-    included_room_hours integer NOT NULL CHECK (included_room_hours >= 0)
+    category text NOT NULL CHECK (category IN ('PHYSICAL', 'VIRTUAL'))
 );
 
--- A price is never edited: a change closes the current row and adds a new one,
--- so old invoices still point at the price they were raised with (ambiguity #15).
+-- What a plan costs and how many room hours that buys, for a period.
+-- A row is never edited: a change closes the current row and adds a new one,
+-- so old invoices still point at the terms they were raised with (ambiguity #15, #23).
 CREATE TABLE plan_price (
     plan_price_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     plan_id             bigint NOT NULL REFERENCES plan (plan_id) ON DELETE RESTRICT,
     monthly_fee         numeric(10,2) NOT NULL CHECK (monthly_fee > 0),
+    included_room_hours integer NOT NULL CHECK (included_room_hours >= 0),
     extra_room_hour_fee numeric(10,2) NOT NULL CHECK (extra_room_hour_fee >= 0),
     valid_from          date NOT NULL,
     valid_to            date,
@@ -163,7 +164,8 @@ CREATE TABLE booking (
         lower(period) >= lower(period)::date + time '09:00'
         AND upper(period) <= lower(period)::date + time '17:00'
     ),
-    -- Weekdays only (Mon=1 .. Fri=5).
+    -- Weekdays only (Mon=1 .. Fri=5). Opening on Saturdays means replacing this
+    -- constraint: a schema change, chosen on purpose (MODEL.md 6.1).
     CONSTRAINT ck_booking_weekday CHECK (extract(isodow FROM lower(period)) BETWEEN 1 AND 5),
 
     -- THE RULE: a room or desk can never be booked twice for the same hour.

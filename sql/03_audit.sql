@@ -5,6 +5,7 @@
 --   3. A readable view of changes for staff handling a dispute.
 --
 -- Run after sql/01_schema.sql and sql/02_seed.sql. Re-runnable.
+-- Auditing starts here: rows the seed loaded have no entry (MODEL.md #24).
 --   Get-Content sql\03_audit.sql | docker exec -i labdb psql -U postgres -d hub -v ON_ERROR_STOP=1 -q
 --
 -- The application says who is acting at the start of each transaction:

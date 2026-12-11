@@ -26,8 +26,9 @@ INSERT INTO staff_user (username, full_name, role) VALUES
     ('manager',   'The Hub Manager',          'MANAGER'),
     ('migration', 'Data migration from CSVs', 'ADMIN');
 
--- If the audit triggers (sql/03_audit.sql) are already installed, record
--- the import under this account.
+-- In the normal run order the audit triggers (sql/03_audit.sql) do not exist yet,
+-- so imported rows get no audit entry (#24). If this file is run again after them,
+-- the import is recorded under this account.
 SET LOCAL app.staff = 'migration';
 
 -- ---------------------------------------------------------------------
@@ -40,13 +41,15 @@ INSERT INTO feature (code, description) VALUES
     ('MAIL_HANDLING',    'Mail received and held for the member');
 
 -- The three plans in plans.csv are all physical memberships.
-INSERT INTO plan (code, name, category, included_room_hours)
-SELECT upper(btrim(plan)), initcap(btrim(plan)), 'PHYSICAL', included_room_hours::int
+INSERT INTO plan (code, name, category)
+SELECT upper(btrim(plan)), initcap(btrim(plan)), 'PHYSICAL'
 FROM raw.plans;
 
--- Today's prices, valid from the start of the data (January 2025) and still current.
-INSERT INTO plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
-SELECT p.plan_id, r.monthly_fee_ghs::numeric, r.extra_room_hour_ghs::numeric, DATE '2025-01-01'
+-- Today's prices and included hours, still current. ASSUMPTION: they applied from
+-- 2025-01-01, the start of the data; the export gives no date (#5).
+INSERT INTO plan_price (plan_id, monthly_fee, included_room_hours, extra_room_hour_fee, valid_from)
+SELECT p.plan_id, r.monthly_fee_ghs::numeric, r.included_room_hours::int,
+       r.extra_room_hour_ghs::numeric, DATE '2025-01-01'
 FROM raw.plans r
 JOIN plan p ON p.code = upper(btrim(r.plan));
 
@@ -79,7 +82,7 @@ SELECT DISTINCT ON (lower(btrim(b.member_email)))
        c.company_id,
        -- The billing instruction found in the notes becomes a column (#17).
        coalesce(b.member_notes ILIKE 'invoice to the company%', false),
-       DATE '2025-01-01'                                   -- earliest data we hold (#5)
+       DATE '2025-01-01'                                   -- ASSUMPTION: earliest data we hold (#5)
 FROM raw.bookings b
 LEFT JOIN company c ON lower(c.name) = lower(btrim(b.company))
 ORDER BY lower(btrim(b.member_email)),
@@ -97,7 +100,8 @@ WHERE NOT EXISTS (SELECT 1 FROM member m WHERE m.email = lower(btrim(i.member_em
 
 -- ---------------------------------------------------------------------
 -- Membership history (#5, #6).
--- Each member's first plan starts on 2025-01-01:
+-- ASSUMPTION: each member's first plan starts on 2025-01-01, the start of the
+-- data. The real start dates are not in the export. Which plan that was:
 --   * if the change log mentions them, it is the OLD plan of their earliest change;
 --   * otherwise it is the plan whose fee their January invoice charged
 --     (nobody else changed plan, so that is also their current plan).

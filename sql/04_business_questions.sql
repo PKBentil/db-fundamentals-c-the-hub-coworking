@@ -57,7 +57,7 @@ WITH usage AS (
     SELECT m.member_id,
            m.full_name,
            p.code AS plan,
-           p.included_room_hours,
+           pp.included_room_hours,
            coalesce(sum(extract(epoch FROM upper(b.period) - lower(b.period)) / 3600)
                     FILTER (WHERE r.resource_type = 'ROOM'), 0)::int AS room_hours,
            coalesce(sum(extract(epoch FROM upper(b.period) - lower(b.period)) / 3600)
@@ -68,13 +68,17 @@ WITH usage AS (
      AND ms.valid_from <= DATE '2025-02-28'
      AND (ms.valid_to IS NULL OR ms.valid_to > DATE '2025-02-28')
     JOIN plan p ON p.plan_id = ms.plan_id
+    JOIN plan_price pp                                 -- the hours that plan included on that day (#23)
+      ON pp.plan_id = p.plan_id
+     AND pp.valid_from <= DATE '2025-02-28'
+     AND (pp.valid_to IS NULL OR pp.valid_to > DATE '2025-02-28')
     LEFT JOIN booking b
            ON b.member_id = m.member_id
           AND b.status = 'CONFIRMED'
           AND lower(b.period) >= TIMESTAMP '2025-02-01'
           AND lower(b.period) <  TIMESTAMP '2025-03-01'
     LEFT JOIN resource r ON r.resource_id = b.resource_id
-    GROUP BY m.member_id, m.full_name, p.code, p.included_room_hours
+    GROUP BY m.member_id, m.full_name, p.code, pp.included_room_hours
 )
 SELECT full_name AS member,
        plan,

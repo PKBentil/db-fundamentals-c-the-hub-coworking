@@ -15,7 +15,7 @@ SET search_path = hub, public;
 -- One row per member with a plan at the end of the month. Any day in the month will do.
 --   not_invoiced > 0 : money still to be charged
 --   not_invoiced < 0 : the member was charged too much
--- The plan and prices are those in force on the last day of the month, the
+-- The plan, price and included hours are those in force on the last day of the month, the
 -- same rule invoices follow (MODEL.md #6). Only confirmed ROOM bookings use up
 -- included hours (#8, #12).
 CREATE OR REPLACE FUNCTION monthly_bill(p_month date)
@@ -60,9 +60,11 @@ LANGUAGE sql STABLE SET search_path = hub, public AS $$
         SELECT m.member_id,
                m.full_name,
                p.code,
-               p.included_room_hours,
+               pp.included_room_hours,
                coalesce(u.hours, 0) AS room_hours,
-               greatest(coalesce(u.hours, 0) - p.included_room_hours, 0) AS extra_hours,
+               -- CASE: greatest() ignores NULL, so a plan with no price that day would show 0
+               CASE WHEN pp.included_room_hours IS NOT NULL
+                    THEN greatest(coalesce(u.hours, 0) - pp.included_room_hours, 0) END AS extra_hours,
                pp.monthly_fee,
                pp.extra_room_hour_fee,
                coalesce(i.amount, 0) AS invoiced

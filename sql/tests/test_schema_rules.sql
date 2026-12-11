@@ -39,15 +39,15 @@ END $$;
 INSERT INTO hub.feature (code, description) VALUES
     ('DESK_ACCESS', 'desk'), ('ROOM_BOOKING', 'rooms'), ('MAIL_HANDLING', 'mail')
 ON CONFLICT (code) DO NOTHING;   -- already there if the seed has run
-INSERT INTO hub.plan (code, name, category, included_room_hours) VALUES
-    ('T_PHYS', 'Test physical', 'PHYSICAL', 4),
-    ('T_VIRT', 'Test virtual',  'VIRTUAL',  0);
+INSERT INTO hub.plan (code, name, category) VALUES
+    ('T_PHYS', 'Test physical', 'PHYSICAL'),
+    ('T_VIRT', 'Test virtual',  'VIRTUAL');
 INSERT INTO hub.plan_feature (plan_id, feature_id)
 SELECT p.plan_id, f.feature_id FROM hub.plan p, hub.feature f
 WHERE (p.code = 'T_PHYS' AND f.code IN ('DESK_ACCESS', 'ROOM_BOOKING'))
    OR (p.code = 'T_VIRT' AND f.code IN ('ROOM_BOOKING', 'MAIL_HANDLING'));
-INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
-SELECT plan_id, 300, 60, DATE '2025-01-01' FROM hub.plan WHERE code LIKE 'T\_%';
+INSERT INTO hub.plan_price (plan_id, monthly_fee, included_room_hours, extra_room_hour_fee, valid_from)
+SELECT plan_id, 300, CASE code WHEN 'T_PHYS' THEN 4 ELSE 0 END, 60, DATE '2025-01-01' FROM hub.plan WHERE code LIKE 'T\_%';
 INSERT INTO hub.member (full_name, email) VALUES
     ('Ada Phys', 'ada@test.com'), ('Ben Virt', 'ben@test.com'), ('Cy Nobody', 'cy@test.com');
 INSERT INTO hub.membership (member_id, plan_id, valid_from)
@@ -111,7 +111,7 @@ SELECT result FROM (VALUES
  (19, pg_temp.expect_error('overlapping memberships for one member are refused',
         $q$INSERT INTO hub.membership (member_id, plan_id, valid_from) SELECT pg_temp.member_id_for('ada@test.com'), plan_id, DATE '2025-02-01' FROM hub.plan WHERE code = 'T_VIRT'$q$, '23P01')),
  (20, pg_temp.expect_error('two prices for one plan on the same day are refused',
-        $q$INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from) SELECT plan_id, 999, 60, DATE '2025-03-01' FROM hub.plan WHERE code = 'T_PHYS'$q$, '23P01')),
+        $q$INSERT INTO hub.plan_price (plan_id, monthly_fee, included_room_hours, extra_room_hour_fee, valid_from) SELECT plan_id, 999, 4, 60, DATE '2025-03-01' FROM hub.plan WHERE code = 'T_PHYS'$q$, '23P01')),
  (21, pg_temp.expect_error('deleting a plan that members hold is refused',
         $q$DELETE FROM hub.plan WHERE code = 'T_PHYS'$q$, '23503'))
 ) AS t(n, result)

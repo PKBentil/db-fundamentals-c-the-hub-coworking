@@ -93,19 +93,26 @@ UPDATE hub.booking SET status = 'CANCELLED'
 SELECT pg_temp.check_true('cancelling the booking removes the charge and shows the 120 overcharge',
     (SELECT extra_charge = 0 AND not_invoiced = -120 FROM hub.monthly_bill('2025-02-01') WHERE member = 'Naa Dedei'));
 
--- A new price applies from its own month only
+-- New terms (dearer, and fewer included hours) apply from their own month only
 UPDATE hub.plan_price SET valid_to = '2025-03-01'
  WHERE plan_id = (SELECT plan_id FROM hub.plan WHERE code = 'FLEX');
-INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
-SELECT plan_id, 350, 70, '2025-03-01' FROM hub.plan WHERE code = 'FLEX';
+INSERT INTO hub.plan_price (plan_id, monthly_fee, included_room_hours, extra_room_hour_fee, valid_from)
+SELECT plan_id, 350, 2, 70, '2025-03-01' FROM hub.plan WHERE code = 'FLEX';
 SELECT pg_temp.check_true('a March price rise leaves February alone',
     (SELECT monthly_fee = 300 FROM hub.monthly_bill('2025-02-01') WHERE member = 'Kojo Anane')
     AND (SELECT monthly_fee = 350 FROM hub.monthly_bill('2025-03-01') WHERE member = 'Kojo Anane'));
+SELECT pg_temp.check_true('cutting included hours from 4 to 2 in March leaves February alone',
+    (SELECT included_room_hours = 4 AND room_hours = 4 AND extra_hours = 0
+     FROM hub.monthly_bill('2025-02-01') WHERE member = 'Naa Dedei'));
+SELECT pg_temp.book('Kojo Anane', 'Room B', '2025-03-03 09:00', '2025-03-03 12:00');
+SELECT pg_temp.check_true('3 hours in March on the new terms: 1 extra hour, 350 + 70 = 420',
+    (SELECT included_room_hours = 2 AND extra_hours = 1 AND amount_due = 420
+     FROM hub.monthly_bill('2025-03-01') WHERE member = 'Kojo Anane'));
 
 -- The coming virtual office: rows only, no schema change (prices are made up)
-INSERT INTO hub.plan (code, name, category, included_room_hours) VALUES ('VIRTUAL', 'Virtual Office', 'VIRTUAL', 0);
-INSERT INTO hub.plan_price (plan_id, monthly_fee, extra_room_hour_fee, valid_from)
-SELECT plan_id, 150, 80, '2025-01-01' FROM hub.plan WHERE code = 'VIRTUAL';
+INSERT INTO hub.plan (code, name, category) VALUES ('VIRTUAL', 'Virtual Office', 'VIRTUAL');
+INSERT INTO hub.plan_price (plan_id, monthly_fee, included_room_hours, extra_room_hour_fee, valid_from)
+SELECT plan_id, 150, 0, 80, '2025-01-01' FROM hub.plan WHERE code = 'VIRTUAL';
 INSERT INTO hub.plan_feature (plan_id, feature_id)
 SELECT p.plan_id, f.feature_id FROM hub.plan p, hub.feature f
 WHERE p.code = 'VIRTUAL' AND f.code IN ('BUSINESS_ADDRESS', 'MAIL_HANDLING', 'ROOM_BOOKING');
