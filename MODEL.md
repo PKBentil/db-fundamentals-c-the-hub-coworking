@@ -374,11 +374,19 @@ notes, or note types with deeply nested content that is mostly used without the 
 `member` and `booking` were chosen because they cover two different cases: a simple table with an
 optional company, and one where the database can refuse a save for business reasons.
 
+| Package | What it holds |
+|---|---|
+| `com.thehub` | `Demo`, the runnable example |
+| `com.thehub.model` | `Member` and `Booking`: one row each, with no SQL |
+| `com.thehub.dao` | `MemberDao` and `BookingDao`: all the SQL for members and bookings. `DatabaseErrors` translates refusals for them |
+| `com.thehub.exception` | One exception per kind of refusal, all based on `RuleViolationException` |
+| `com.thehub.database` | `Database`: settings, connections and transactions |
+
 - Every value is sent as a `?` parameter, so input can never become SQL.
 - `try (...)` closes connections, statements and results, even after an error.
 - Each piece of work is one transaction that names the staff member for the audit log.
-- Java does not repeat the double-booking rule. It turns the database's refusal into a
-  `DoubleBookingException` that a screen could show to a user.
+- Java does not repeat the booking rules. It turns the database's refusal into a named exception, such as
+  `DoubleBookingException` or `DuplicateEmailException`, with a message a screen could show to a user.
 - The password comes from an environment variable, not the code.
 - It opens a new connection each time, which is fine for a demo. A live application would use a
   connection pool.
