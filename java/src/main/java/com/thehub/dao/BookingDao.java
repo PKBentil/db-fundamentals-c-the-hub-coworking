@@ -1,5 +1,9 @@
-package com.thehub;
+package com.thehub.dao;
 
+import com.thehub.exception.DoubleBookingException;
+import com.thehub.exception.MissingReferenceException;
+import com.thehub.exception.RuleViolationException;
+import com.thehub.model.Booking;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -20,12 +24,18 @@ import java.util.Optional;
  */
 public final class BookingDao {
 
-    /** PostgreSQL's code for "an exclusion constraint was broken". Booking has only one. */
-    private static final String EXCLUSION_VIOLATION = "23P01";
-
-    /** Makes a confirmed booking. */
+    /**
+     * Makes a confirmed booking.
+     *
+     * @throws DoubleBookingException    if the room or desk is taken for any of that time
+     * @throws MissingReferenceException if the room or desk does not exist
+     * @throws RuleViolationException    if it breaks another booking rule, such as opening hours,
+     *                                   or the member has no plan that day that allows it
+     * @throws IllegalArgumentException  if it does not end after it starts
+     */
     public Booking create(Connection connection, long memberId, long resourceId,
                           LocalDateTime startsAt, LocalDateTime endsAt) throws SQLException {
+        requireEndAfterStart(startsAt, endsAt);
         String sql = """
                 INSERT INTO hub.booking (member_id, resource_id, period)
                 VALUES (?, ?, tsrange(?, ?, '[)'))
@@ -38,11 +48,13 @@ public final class BookingDao {
             statement.setObject(3, startsAt);
             statement.setObject(4, endsAt);
             try (ResultSet row = statement.executeQuery()) {
-                row.next();
+                if (!row.next()) {
+                    throw new SQLException("Inserting a booking for member " + memberId + " returned no row");
+                }
                 return toBooking(row);
             }
         } catch (SQLException e) {
-            throw explain(e);
+            throw DatabaseErrors.explain(e);
         }
     }
 
@@ -86,6 +98,7 @@ public final class BookingDao {
      * Returns false if no booking has that id.
      */
     public boolean update(Connection connection, Booking booking) throws SQLException {
+        requireEndAfterStart(booking.startsAt(), booking.endsAt());
         String sql = """
                 UPDATE hub.booking
                 SET member_id = ?, resource_id = ?, period = tsrange(?, ?, '[)'), status = ?
@@ -100,7 +113,7 @@ public final class BookingDao {
             statement.setLong(6, booking.id());
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
-            throw explain(e);
+            throw DatabaseErrors.explain(e);
         }
     }
 
@@ -127,8 +140,11 @@ public final class BookingDao {
         }
     }
 
-    private static SQLException explain(SQLException e) {
-        return EXCLUSION_VIOLATION.equals(e.getSQLState()) ? new DoubleBookingException(e) : e;
+    /** PostgreSQL cannot build a backwards range, so its own error would not mention bookings. */
+    private static void requireEndAfterStart(LocalDateTime startsAt, LocalDateTime endsAt) {
+        if (!endsAt.isAfter(startsAt)) {
+            throw new IllegalArgumentException("A booking must end after it starts: " + startsAt + " to " + endsAt);
+        }
     }
 
     private static Booking toBooking(ResultSet row) throws SQLException {

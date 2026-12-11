@@ -1,5 +1,15 @@
 package com.thehub;
 
+import com.thehub.dao.BookingDao;
+import com.thehub.dao.MemberDao;
+import com.thehub.database.Database;
+import com.thehub.exception.DoubleBookingException;
+import com.thehub.exception.DuplicateEmailException;
+import com.thehub.exception.MemberHasHistoryException;
+import com.thehub.exception.MissingReferenceException;
+import com.thehub.exception.RuleViolationException;
+import com.thehub.model.Booking;
+import com.thehub.model.Member;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -11,100 +21,129 @@ import java.time.LocalDateTime;
  */
 public final class Demo {
 
-    private static final String STAFF = "manager";
+    /** Recorded in the audit log. Must be a username in hub.staff_user; sql/02_seed.sql adds this one. */
+    private static final String ACTING_STAFF = "manager";
 
-    private final Database database = Database.fromEnvironment();
+    /** The seed data the demo relies on. */
+    private record SeedData(Member linda, Member nii, long roomA) {
+    }
+
+    private final Database database;
     private final MemberDao members = new MemberDao();
     private final BookingDao bookings = new BookingDao();
 
-    public static void main(String[] args) throws SQLException {
-        Demo demo = new Demo();
-        demo.showMembers();
-        demo.showBookings();
+    private Demo(Database database) {
+        this.database = database;
     }
 
-    private void showMembers() throws SQLException {
+    public static void main(String[] args) throws SQLException {
+        Demo demo = new Demo(Database.fromEnvironment());
+        SeedData seed = demo.findSeedData();   // stops here, before changing anything, if it is missing
+        demo.showMembers(seed);
+        demo.showBookings(seed);
+    }
+
+    private SeedData findSeedData() throws SQLException {
+        return run(c -> new SeedData(
+                members.findByEmail(c, "linda@owusuco.com").orElseThrow(() -> notSeeded("Member linda@owusuco.com")),
+                members.findByEmail(c, "nii@armahdigital.com").orElseThrow(() -> notSeeded("Member nii@armahdigital.com")),
+                bookings.findResourceId(c, "Room A").orElseThrow(() -> notSeeded("Room A"))));
+    }
+
+    private static IllegalStateException notSeeded(String what) {
+        return new IllegalStateException(what + " not found. Load the seed data first: see README.md");
+    }
+
+    private void showMembers(SeedData seed) throws SQLException {
         System.out.println("=== Members ===");
 
-        Member ama = database.inTransaction(STAFF, c ->
+        Member ama = run(c ->
                 members.create(c, "Ama Demo", "ama.demo@example.com", null, false, LocalDate.of(2025, 3, 3)));
         System.out.println("Created:  " + ama);
 
         try {
-            System.out.println("Read:     " + database.inTransaction(STAFF, c -> members.findById(c, ama.id())).orElseThrow());
+            System.out.println("Read:     " + run(c -> members.findById(c, ama.id())).orElseThrow());
 
             Member renamed = new Member(ama.id(), "Ama Demo-Mensah", ama.email(),
                     ama.companyId(), ama.invoiceToCompany(), ama.joinedOn());
-            database.inTransaction(STAFF, c -> members.update(c, renamed));
-            System.out.println("Updated:  " + database.inTransaction(STAFF, c -> members.findById(c, ama.id())).orElseThrow());
+            run(c -> members.update(c, renamed));
+            System.out.println("Updated:  " + run(c -> members.findById(c, ama.id())).orElseThrow());
 
-            System.out.println("Members in total: " + database.inTransaction(STAFF, members::findAll).size());
+            System.out.println("Members in total: " + run(members::findAll).size());
 
             // With SQL built by joining strings, this input would match every member.
             String attack = "' OR '1'='1";
             System.out.println("Injection attempt finds a member: "
-                    + database.inTransaction(STAFF, c -> members.findByEmail(c, attack)).isPresent());
-        } finally {
-            System.out.println("Deleted:  " + database.inTransaction(STAFF, c -> members.delete(c, ama.id())));
-        }
-        System.out.println("Still there after delete: "
-                + database.inTransaction(STAFF, c -> members.findById(c, ama.id())).isPresent());
+                    + run(c -> members.findByEmail(c, attack)).isPresent());
 
-        Member linda = findMember("linda@owusuco.com");
-        try {
-            database.inTransaction(STAFF, c -> members.delete(c, linda.id()));
-            throw new IllegalStateException("A member with history was deleted");
-        } catch (SQLException e) {
-            System.out.println("Refused:  deleting Linda, who has history (SQLSTATE " + e.getSQLState() + ")");
+            expectRefusal("a second member with Ama's email", DuplicateEmailException.class, c ->
+                    members.create(c, "Ama Again", "AMA.DEMO@example.com", null, false, LocalDate.of(2025, 3, 3)));
+        } finally {
+            System.out.println("Deleted:  " + run(c -> members.delete(c, ama.id())));
         }
+        System.out.println("Still there after delete: " + run(c -> members.findById(c, ama.id())).isPresent());
+
+        expectRefusal("deleting Linda", MemberHasHistoryException.class, c ->
+                members.delete(c, seed.linda().id()));
     }
 
-    private void showBookings() throws SQLException {
+    private void showBookings(SeedData seed) throws SQLException {
         System.out.println();
         System.out.println("=== Bookings ===");
 
-        Member linda = findMember("linda@owusuco.com");
-        Member nii = findMember("nii@armahdigital.com");
-        long roomA = database.inTransaction(STAFF, c -> bookings.findResourceId(c, "Room A")).orElseThrow();
+        long lindaId = seed.linda().id();
+        long niiId = seed.nii().id();
+        long roomA = seed.roomA();
 
         // A Monday after the last booking in the seed data.
-        LocalDateTime nine = LocalDateTime.of(2025, 3, 3, 9, 0);
-        LocalDateTime ten = nine.plusHours(1);
-        LocalDateTime eleven = nine.plusHours(2);
+        LocalDateTime bookingStart = LocalDateTime.of(2025, 3, 3, 9, 0);
+        LocalDateTime oneHourLater = bookingStart.plusHours(1);
+        LocalDateTime twoHoursLater = bookingStart.plusHours(2);
+        LocalDateTime saturday = bookingStart.plusDays(5);
 
-        Booking booking = database.inTransaction(STAFF, c ->
-                bookings.create(c, linda.id(), roomA, nine, eleven));
+        Booking booking = run(c -> bookings.create(c, lindaId, roomA, bookingStart, twoHoursLater));
         System.out.println("Created:  " + booking);
 
         try {
-            System.out.println("Read:     " + database.inTransaction(STAFF, c -> bookings.findById(c, booking.id())).orElseThrow());
+            System.out.println("Read:     " + run(c -> bookings.findById(c, booking.id())).orElseThrow());
 
-            try {
-                database.inTransaction(STAFF, c -> bookings.create(c, nii.id(), roomA, ten, eleven));
-                throw new IllegalStateException("Room A was double-booked");
-            } catch (DoubleBookingException e) {
-                System.out.println("Refused:  Nii, Room A, 10:00 to 11:00. " + e.getMessage());
-            }
+            expectRefusal("Nii booking Room A during Linda's booking", DoubleBookingException.class, c ->
+                    bookings.create(c, niiId, roomA, oneHourLater, twoHoursLater));
+            expectRefusal("a Saturday booking", RuleViolationException.class, c ->
+                    bookings.create(c, niiId, roomA, saturday, saturday.plusHours(1)));
+            expectRefusal("a booking for an unknown room", MissingReferenceException.class, c ->
+                    bookings.create(c, niiId, -1, twoHoursLater, twoHoursLater.plusHours(1)));
 
-            database.inTransaction(STAFF, c -> bookings.update(c, booking.withTimes(nine, ten)));
-            System.out.println("Updated:  " + database.inTransaction(STAFF, c -> bookings.findById(c, booking.id())).orElseThrow());
+            Booking shortened = booking.withTimes(bookingStart, oneHourLater);
+            run(c -> bookings.update(c, shortened));
+            System.out.println("Updated:  " + run(c -> bookings.findById(c, booking.id())).orElseThrow());
 
-            database.inTransaction(STAFF, c ->
-                    bookings.update(c, booking.withTimes(nine, ten).withStatus(Booking.Status.CANCELLED)));
-            System.out.println("Cancelled: "
-                    + database.inTransaction(STAFF, c -> bookings.findById(c, booking.id())).orElseThrow().status());
+            run(c -> bookings.update(c, shortened.withStatus(Booking.Status.CANCELLED)));
+            System.out.println("Cancelled: " + run(c -> bookings.findById(c, booking.id())).orElseThrow().status());
 
-            System.out.println("Linda's bookings: "
-                    + database.inTransaction(STAFF, c -> bookings.findByMember(c, linda.id())).size());
+            System.out.println("Linda's bookings: " + run(c -> bookings.findByMember(c, lindaId)).size());
         } finally {
-            System.out.println("Deleted:  " + database.inTransaction(STAFF, c -> bookings.delete(c, booking.id())));
+            System.out.println("Deleted:  " + run(c -> bookings.delete(c, booking.id())));
         }
-        System.out.println("Still there after delete: "
-                + database.inTransaction(STAFF, c -> bookings.findById(c, booking.id())).isPresent());
+        System.out.println("Still there after delete: " + run(c -> bookings.findById(c, booking.id())).isPresent());
     }
 
-    private Member findMember(String email) throws SQLException {
-        return database.inTransaction(STAFF, c -> members.findByEmail(c, email))
-                .orElseThrow(() -> new IllegalStateException(email + " not found: run sql/02_seed.sql first"));
+    private <T> T run(Database.Work<T> work) throws SQLException {
+        return database.inTransaction(ACTING_STAFF, work);
+    }
+
+    /** Runs work the database must refuse, and prints why. Fails if it is accepted or refused for another reason. */
+    private void expectRefusal(String action, Class<? extends RuleViolationException> expected,
+                               Database.Work<?> work) throws SQLException {
+        try {
+            run(work);
+        } catch (RuleViolationException e) {
+            if (!expected.isInstance(e)) {
+                throw e;
+            }
+            System.out.println("Refused:  " + action + ". " + e.getMessage() + " (SQLSTATE " + e.getSQLState() + ")");
+            return;
+        }
+        throw new IllegalStateException("The database should have refused " + action);
     }
 }

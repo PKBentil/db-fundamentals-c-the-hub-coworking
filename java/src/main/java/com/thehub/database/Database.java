@@ -1,4 +1,4 @@
-package com.thehub;
+package com.thehub.database;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -17,6 +17,9 @@ public final class Database {
         T run(Connection connection) throws SQLException;
     }
 
+    private static final String DEFAULT_URL = "jdbc:postgresql://localhost:5432/hub";
+    private static final String DEFAULT_USER = "postgres";
+
     private final String url;
     private final String user;
     private final String password;
@@ -27,15 +30,18 @@ public final class Database {
         this.password = password;
     }
 
-    /** Reads the settings from environment variables, so no password is kept in the code. */
+    /**
+     * Reads HUB_DB_URL, HUB_DB_USER and HUB_DB_PASSWORD. The first two have defaults
+     * that match the README; the password has none, so it is never kept in the code.
+     */
     public static Database fromEnvironment() {
         String password = System.getenv("HUB_DB_PASSWORD");
         if (password == null) {
             throw new IllegalStateException("Set HUB_DB_PASSWORD to the database password first");
         }
         return new Database(
-                System.getenv().getOrDefault("HUB_DB_URL", "jdbc:postgresql://localhost:5432/hub"),
-                System.getenv().getOrDefault("HUB_DB_USER", "postgres"),
+                System.getenv().getOrDefault("HUB_DB_URL", DEFAULT_URL),
+                System.getenv().getOrDefault("HUB_DB_USER", DEFAULT_USER),
                 password);
     }
 

@@ -1,4 +1,4 @@
-package com.thehub;
+package com.thehub.model;
 
 import java.time.LocalDate;
 

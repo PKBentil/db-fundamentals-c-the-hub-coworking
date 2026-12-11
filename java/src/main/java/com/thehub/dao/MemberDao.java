@@ -1,5 +1,7 @@
-package com.thehub;
+package com.thehub.dao;
 
+import com.thehub.exception.MemberHasHistoryException;
+import com.thehub.model.Member;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -30,9 +32,13 @@ public final class MemberDao {
             statement.setBoolean(4, invoiceToCompany);
             statement.setObject(5, joinedOn);
             try (ResultSet row = statement.executeQuery()) {
-                row.next();
+                if (!row.next()) {
+                    throw new SQLException("Inserting member " + email + " returned no row");
+                }
                 return toMember(row);
             }
+        } catch (SQLException e) {
+            throw DatabaseErrors.explain(e);
         }
     }
 
@@ -96,18 +102,25 @@ public final class MemberDao {
             statement.setObject(5, member.joinedOn());
             statement.setLong(6, member.id());
             return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw DatabaseErrors.explain(e);
         }
     }
 
     /**
-     * Returns false if no member has that id. The database refuses (SQLSTATE 23503)
-     * if the member has bookings, plans or invoices: that history must be kept.
+     * Returns false if no member has that id.
+     *
+     * @throws MemberHasHistoryException if the member has bookings, plans or invoices
      */
     public boolean delete(Connection connection, long id) throws SQLException {
         try (PreparedStatement statement =
                      connection.prepareStatement("DELETE FROM hub.member WHERE member_id = ?")) {
             statement.setLong(1, id);
             return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            // On a delete, this code means other rows still point at the member.
+            throw DatabaseErrors.FOREIGN_KEY_VIOLATION.equals(e.getSQLState())
+                    ? new MemberHasHistoryException(e) : e;
         }
     }
 
