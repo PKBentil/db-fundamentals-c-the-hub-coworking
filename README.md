@@ -4,6 +4,73 @@ Starter materials for the **Database Fundamentals** applied lab. Read the lab br
 alongside these files; it explains the business and how your work is assessed.
 There is no starter code: you design and build the database from the brief.
 
+## Running this solution
+
+The design, ambiguity log and rationale are in [MODEL.md](MODEL.md).
+
+**You need** Docker, and for the Java demo a JDK (21 or later) and Maven. Run everything from the project
+folder. The commands are for Windows PowerShell; in bash, use `docker exec -i ... < file` instead of
+`Get-Content file | docker exec -i ...`.
+
+### 1. Start PostgreSQL and create the database
+
+```powershell
+docker run --name labdb -e POSTGRES_PASSWORD=lab -p 5432:5432 -d postgres:17
+```
+
+Wait about 10 seconds for it to start, then:
+
+```powershell
+docker exec labdb psql -U postgres -c "create database hub"
+docker cp data/. labdb:/data
+```
+
+### 2. Build and load it, in this order
+
+```powershell
+$files = "exploration\00_raw_load.sql", "sql\01_schema.sql", "sql\02_seed.sql", "sql\03_audit.sql", "sql\05_monthly_bill.sql"
+foreach ($f in $files) { $f; Get-Content $f | docker exec -i labdb psql -U postgres -d hub -v ON_ERROR_STOP=1 -q -P pager=off }
+```
+
+| File | What it does |
+|---|---|
+| `exploration/00_raw_load.sql` | Copies the CSVs as they are into a `raw` schema |
+| `sql/01_schema.sql` | Creates the tables, constraints and rules. **Deletes and rebuilds the `hub` schema** |
+| `sql/02_seed.sql` | Cleans the raw data and loads it |
+| `sql/03_audit.sql` | Adds the audit trail and protects past prices and plans |
+| `sql/05_monthly_bill.sql` | Adds the improvement: what each member owes against what was invoiced |
+
+### 3. Answer the business questions
+
+```powershell
+Get-Content sql\04_business_questions.sql | docker exec -i labdb psql -U postgres -d hub -P pager=off
+```
+
+### 4. Run the tests
+
+Each result line should start with `PASS`: 54 in total. The tests undo their own changes.
+
+```powershell
+$tests = "schema_rules", "audit", "monthly_bill"
+foreach ($t in $tests) { Get-Content "sql\tests\test_$t.sql" | docker exec -i labdb psql -U postgres -d hub -q -t }
+```
+
+### 5. Run the Java demo
+
+```powershell
+$env:HUB_DB_PASSWORD = "lab"
+mvn -f java/pom.xml -q compile exec:java
+```
+
+It creates, reads, updates and deletes a member and a booking, and shows a double-booking being refused.
+
+If the login is refused, another PostgreSQL on your computer may be answering `localhost:5432`. Point the
+demo at Docker instead, then run it again:
+
+```powershell
+$env:HUB_DB_URL = "jdbc:postgresql://127.0.0.2:5432/hub"
+```
+
 ## What you are given
 
 - `data/bookings.csv`, `data/invoices.csv`, `data/plans.csv`, `data/plan_changes.csv`: today's records.

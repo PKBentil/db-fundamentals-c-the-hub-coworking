@@ -2,8 +2,8 @@
 
 This document holds the data model for The Hub Coworking: what the business needs, the conceptual
 and logical ERDs, and the ambiguity log. It was written **before** any schema, after loading the
-CSV exports as-is and querying them (see `exploration/`). The design rationale will be added at the
-end once the schema is built.
+CSV exports as-is and querying them (see `exploration/`). The design rationale (section 6) and the
+improvement (section 7) were added once the schema, queries and Java layer were built.
 
 ---
 
@@ -191,7 +191,7 @@ erDiagram
     STAFF_USER ||--o{ AUDIT_LOG    : "changed_by (no FK)"
 ```
 
-### Rules the schema will enforce
+### Rules the schema enforces
 
 | Rule | How |
 |---|---|
@@ -201,14 +201,14 @@ erDiagram
 | A plan has at most one price at any moment | Exclusion constraint on `plan_price (plan_id, valid_from..valid_to)` |
 | One email is one member, whatever the case | Unique index on `lower(email)` |
 | An invoice's membership belongs to the invoiced member | Composite FK `invoice (membership_id, member_id)` → `membership (membership_id, member_id)` |
-| One invoice per member per month | `UNIQUE (member_id, billing_month)` |
+| One invoice per member per month, not counting voided ones | Partial unique index on `invoice (member_id, billing_month)` |
 | Money is positive; statuses and types come from a fixed list | `CHECK` constraints |
 | A booking needs a membership that day whose plan includes that type of resource | Trigger on `booking` |
 | An invoice's plan and price are the ones that applied on its issue date | Trigger on `invoice` |
 | Past prices and plan periods can't be rewritten, only ended, and not before an invoice raised under them | Trigger on `plan_price` and `membership` |
 | Every change to a booking, price, membership or invoice records who and when; entries can't be edited or deleted | Audit triggers, append-only `audit_log` |
 
-### Referential actions (draft; each is a business decision)
+### Referential actions (each is a business decision)
 
 | Relationship | On delete of parent | Business reason |
 |---|---|---|
@@ -254,7 +254,134 @@ erDiagram
 
 ## 6. Design rationale
 
-*To be completed once the schema, queries and data-access layer are built.*
+### 6.1 Key modelling choices
+
+**The database prevents double-booking, not the application.** An exclusion constraint on `booking`
+refuses two confirmed bookings of the same room or desk whose times overlap. Checking first in Java
+is not enough: two people can both be told "it's free" and then both save. The constraint holds
+however the data arrives, whether through Java, a script or a person typing SQL.
+
+**A booking is a time range, not a start hour.** A unique rule on "room + start hour" would have
+fitted the one-hour export, but it would miss a 09:00–11:00 booking clashing with a 10:00 one.
+Ranges include the start and exclude the end, so 09:00–10:00 and 10:00–11:00 can sit side by side.
+
+**Rooms and desks are one table.** `resource` has a type column, because both follow the same booking
+rule. One table means one constraint protects both.
+
+**Rooms and members exist without bookings.** In the CSV, a room or member only appears if there is a
+booking. That is how Efua, who pays 2000 GHS a month and never books, stayed out of sight.
+
+**Rules sit as low as they can.** Rules about one row are `CHECK` constraints, and rules between rows
+are unique or exclusion constraints. Triggers are used only for rules that need another table, such as
+"this member's plan must include desks".
+
+### 6.2 Normalization
+
+The bookings export has one row per booked hour and repeats the member's name, company, plan and notes
+on every row. That caused real errors: Linda has two spellings of her email, and one of those rows has
+no company.
+
+| Form | What it asks | What changed |
+|---|---|---|
+| 1NF | One value per field, no repeating groups | The billing instruction hidden in a note became its own column, `invoice_to_company` |
+| 2NF | Every column depends on the whole key | `plan_feature` has a two-column key and holds nothing else |
+| 3NF | Columns depend on the key only, not on each other | In the export, booking → member → name, company, plan. Each fact now lives once, in `member`, `company`, `membership` or `plan` |
+
+Three places repeat data on purpose:
+
+- **`invoice.member_id`** could be found through `membership`, so strictly this breaks 3NF. It is kept
+  because "one invoice per member per month" needs the column in `invoice`. A composite foreign key
+  makes it impossible for the two to disagree.
+- **`invoice.amount`** is what was actually charged. It usually equals the plan fee, but may include
+  extra room hours, and it must not move if something else changes later.
+- **`audit_log`** stores whole copies of rows. It has to show what a row looked like at the time, even
+  if that row has since been deleted.
+
+### 6.3 History and audit
+
+These answer two different questions, so they are stored separately.
+
+**"What was true on that date?"** is answered by dated rows. `membership` and `plan_price` each have a
+`valid_from` and a `valid_to`. A plan or price change ends the current row and adds a new one, and
+constraints stop periods overlapping. Each invoice points to the exact plan period and price it was
+raised under. That is how Zainab's dispute is settled: 900 GHS on RESIDENT in January, 300 GHS on FLEX
+in February, after a change on 1 February.
+
+**"Who changed it, and when?"** is answered by `audit_log`. Triggers record every insert, update and
+delete on bookings, prices, memberships and invoices, with the old and new values. The application names
+the staff member at the start of each transaction, and an unknown name is refused.
+
+Recording a change does not stop it doing damage: editing an old price would still rewrite the past. So
+a trigger also refuses changes to past prices and plan periods, and `audit_log` refuses edits and
+deletions.
+
+**Known limits**
+
+- The owner of the database could switch the triggers off. In production, the application should log in
+  with an account that does not own the tables.
+- The database trusts the application to give the right staff name. It checks that the name exists, not
+  that the person is who they say they are.
+- `plan.included_room_hours` has no dated history. If The Hub plans to change it, it should move into
+  `plan_price`, which already has dates.
+- Ending a membership does not cancel bookings already made for later dates.
+
+### 6.4 How the virtual office fits
+
+It needs new rows, not new tables or columns:
+
+| Step | Table |
+|---|---|
+| Add the plan, category `VIRTUAL`, 0 included room hours | `plan` |
+| Set its monthly fee and room-hour rate | `plan_price` |
+| Give it a business address, mail handling and room booking, but **not** desk access | `plan_feature` |
+| Sign members up | `membership` |
+
+What a member may book comes from their plan's features, not from a plan name written into the code. So
+the existing trigger already refuses a desk for a virtual member, and `monthly_bill` already charges
+their room hours. The tests check both by adding a virtual plan and then undoing it.
+
+If The Hub later wants to log each letter or parcel, that would be one new table linked to `member`.
+Nothing that exists would need to change.
+
+### 6.5 Where should the free-form notes live?
+
+**Recommendation: keep them in PostgreSQL, in `member_note`. Do not add a document store.**
+
+The case for a document store is real. Notes have no fixed shape, and a document store handles varied
+fields and very large volumes well. But that is not the situation here:
+
+| Question | What the data shows |
+|---|---|
+| How many notes are there, and how long? | Five, each one short sentence |
+| How are they used? | Read with the member, for example by reception. That is a simple join |
+| Must they stay in step with members? | Yes. The foreign key means no note can belong to a missing member, and deleting a member deletes their notes |
+| Do they need flexible fields? | Perhaps later. The `attributes` column is `jsonb`, so a note can carry extra fields without a schema change |
+
+A second database would mean a second system to run, back up and secure. It would also mean two stores of
+personal data that can drift apart, and application code in place of the foreign key.
+
+**The rule for staff:** if the business acts on it, it becomes a column. "Invoice to the company" affects
+billing, so it did. "Prefers the window desk" stays a note.
+
+**What would change this answer:** large attachments such as scanned contracts, a very large volume of
+notes, or note types with deeply nested content that is mostly used without the member. None is in sight.
+
+**Limit.** Notes belong to a member. A note about a whole company would need an optional `company_id` on
+`member_note`, or a small table of its own.
+
+### 6.6 The Java layer
+
+`member` and `booking` were chosen because they cover two different cases: a simple table with an
+optional company, and one where the database can refuse a save for business reasons.
+
+- Every value is sent as a `?` parameter, so input can never become SQL.
+- `try (...)` closes connections, statements and results, even after an error.
+- Each piece of work is one transaction that names the staff member for the audit log.
+- Java does not repeat the double-booking rule. It turns the database's refusal into a
+  `DoubleBookingException` that a screen could show to a user.
+- The password comes from an environment variable, not the code.
+- It opens a new connection each time, which is fine for a demo. A live application would use a
+  connection pool.
 
 ---
 
