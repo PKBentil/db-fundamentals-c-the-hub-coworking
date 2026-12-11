@@ -4,8 +4,7 @@
 -- Run after 01_schema, 02_seed and 03_audit:
 --   Get-Content sql\04_business_questions.sql | docker exec -i labdb psql -U postgres -d hub
 --
--- Only CON
-FIRMED bookings count as use, and VOID invoices are not revenue.
+-- Only CONFIRMED bookings count as use, and VOID invoices are not revenue.
 -- Months are written as >= first day and < first day of the next month, so
 -- nothing on the last day is missed.
 -- =====================================================================
